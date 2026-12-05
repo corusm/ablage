@@ -2,7 +2,8 @@
 
 On Linux, tray icons usually can't accept drops. So the tray icon (or
 ``ablage --toggle`` bound to a keyboard shortcut) opens a floating window whose
-tiles you drop files on.
+tiles you drop files on. On X11, dragging a file into the top-right corner opens
+that window too (see ``DragCorner``).
 """
 
 from __future__ import annotations
@@ -400,6 +401,7 @@ class AblageApp(Gtk.Application):
 
         self.hold()  # keep running without an open window (tray app)
         self.setup_tray()
+        self.drag_corner = DragCorner(self.show_window_at_corner) if DragCorner.supported() else None
         self.update_screenshot_watch()
 
     def do_command_line(self, cmdline: Gio.ApplicationCommandLine):
@@ -587,8 +589,9 @@ class AblageApp(Gtk.Application):
         outer.pack_start(shelf_frame, False, False, 0)
 
         hint = Gtk.Label(
-            label="Bind ablage --toggle to a shortcut (e.g. Ctrl+Alt+D) · Hold Ctrl/Alt when "
-                  "dropping on a folder to copy instead of move · Right-click a tile to remove it",
+            label="Drag files to the top-right corner or bind ablage --toggle to a shortcut · "
+                  "Hold Ctrl/Alt when dropping on a folder to copy instead of move · "
+                  "Right-click a tile to remove it",
             xalign=0)
         hint.set_line_wrap(True)
         hint.set_max_width_chars(60)
@@ -635,6 +638,15 @@ class AblageApp(Gtk.Application):
         self.window.show_all()
         self.clear_btn.set_visible(bool(self.shelf))
         self.window.present()
+
+    def show_window_at_corner(self):
+        """Open the window below the top-right corner (a drag is heading for the tray icon)."""
+        self.show_window()
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo, work = mon.get_geometry(), mon.get_workarea()
+        w, _h = self.window.get_size()
+        self.window.move(geo.x + geo.width - w - 16, work.y + 8)
 
     def hide_window(self):
         self.cancel_close()
@@ -1072,6 +1084,128 @@ class AblageApp(Gtk.Application):
         if self.toast is not None:
             self.toast.destroy()
             self.toast = None
+
+
+class _XdndProbe:
+    """Asks the X server whether some app currently owns the drag-and-drop selection."""
+
+    def __init__(self):
+        import ctypes
+        import ctypes.util
+        lib = ctypes.util.find_library("X11")
+        if not lib:
+            raise OSError("libX11 not found")
+        self.x = ctypes.CDLL(lib)
+        self.x.XOpenDisplay.restype = ctypes.c_void_p
+        self.x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.x.XInternAtom.restype = ctypes.c_ulong
+        self.x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        self.x.XGetSelectionOwner.restype = ctypes.c_ulong
+        self.x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.dpy = self.x.XOpenDisplay(None)
+        if not self.dpy:
+            raise OSError("cannot open X display")
+        self.atom = self.x.XInternAtom(self.dpy, b"XdndSelection", 0)
+
+    def drag_owner(self) -> int:
+        return self.x.XGetSelectionOwner(self.dpy, self.atom)
+
+
+class DragCorner:
+    """X11 only: open the panel when a file is dragged towards the tray icon.
+
+    Tray icons on Linux can't take drops. So while a file drag is in progress
+    (button held and some app owns the XDND selection), reaching the top-right
+    corner (the top bar or the strip right below it) opens the panel, like
+    dragging onto the menu bar icon on macOS. An invisible drop strip below the
+    top bar also catches the drag, in case the pointer position isn't reported.
+    """
+
+    WIDTH, HEIGHT = 420, 44
+
+    def __init__(self, on_enter):
+        self.on_enter = on_enter
+        self.win: Gtk.Window | None = None
+        self.held_since = 0
+        self.fired = False
+        try:
+            self.probe = _XdndProbe()
+        except OSError:
+            self.probe = None
+        GLib.timeout_add(100, self.poll)
+
+    @staticmethod
+    def supported() -> bool:
+        return type(Gdk.Display.get_default()).__name__ == "X11Display"
+
+    def poll(self) -> bool:
+        display = Gdk.Display.get_default()
+        pointer = display.get_default_seat().get_pointer()
+        _, x, y, mask = Gdk.get_default_root_window().get_device_position(pointer)
+        if mask & Gdk.ModifierType.BUTTON1_MASK:
+            now = GLib.get_monotonic_time()
+            if not self.held_since:
+                self.held_since, self.fired = now, False
+            if (not self.fired and now - self.held_since > 150_000
+                    and (self.probe is None or self.probe.drag_owner())):
+                self.show()
+                if self.probe is not None and self.in_corner(x, y):
+                    self.fire()
+        else:
+            self.held_since = 0
+            self.hide()
+        return True
+
+    def geometry(self) -> Gdk.Rectangle:
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo, work = mon.get_geometry(), mon.get_workarea()
+        r = Gdk.Rectangle()
+        r.width = min(self.WIDTH, geo.width // 3)
+        r.height = self.HEIGHT
+        r.x = geo.x + geo.width - r.width
+        r.y = work.y  # right below the top bar
+        return r
+
+    def in_corner(self, x: int, y: int) -> bool:
+        """Top bar or strip below it, on the right (logical pixels, like the pointer)."""
+        r = self.geometry()
+        display = Gdk.Display.get_default()
+        top = (display.get_primary_monitor() or display.get_monitor(0)).get_geometry().y
+        return r.x <= x < r.x + r.width and top <= y < r.y + r.height
+
+    def fire(self):
+        if not self.fired:
+            self.fired = True
+            self.hide()
+            self.on_enter()
+
+    def show(self):
+        if self.win is None:
+            win = Gtk.Window(type=Gtk.WindowType.POPUP)
+            win.set_app_paintable(True)
+            visual = win.get_screen().get_rgba_visual()
+            if visual is not None:
+                win.set_visual(visual)
+            win.set_opacity(0.0)
+            win.set_accept_focus(False)
+            win.drag_dest_set(Gtk.DestDefaults.MOTION, [], Gdk.DragAction.COPY)
+            win.drag_dest_add_uri_targets()
+            win.connect("drag-motion", self._on_motion)
+            self.win = win
+        if not self.win.get_visible():
+            r = self.geometry()
+            self.win.resize(r.width, r.height)
+            self.win.move(r.x, r.y)
+            self.win.show()
+
+    def hide(self):
+        if self.win is not None and self.win.get_visible():
+            self.win.hide()
+
+    def _on_motion(self, w, context, x, y, time):
+        self.fire()
+        return False
 
 
 class _quiet_deprecation:
