@@ -1,0 +1,10 @@
+#!/bin/sh
+# Starts Ablage from the install folder (or straight from the source folder).
+HERE="$(dirname "$(readlink -f "$0")")"
+for d in "$HERE/.." "${XDG_DATA_HOME:-$HOME/.local/share}/ablage"; do
+  if [ -f "$d/ablage/app.py" ]; then
+    PYTHONPATH="$d${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m ablage "$@"
+  fi
+done
+echo "Ablage: program files not found" >&2
+exit 1

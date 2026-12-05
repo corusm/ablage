@@ -1,0 +1,6 @@
+# Best installed via your distribution's package manager (see README).
+# Use pip only if the GTK / GObject introspection libraries are already present.
+# Optional (not a Python package): ffmpeg for video/audio conversion.
+PyGObject>=3.42
+pycairo>=1.20
+Pillow>=9.0

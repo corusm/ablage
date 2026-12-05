@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 400" width="660" height="400">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F4F0FF"/>
+      <stop offset="0.55" stop-color="#EAF1FF"/>
+      <stop offset="1" stop-color="#E3F8FD"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="170" cy="190" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7B5CFF" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#7B5CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="490" cy="190" r="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22C3E6" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#22C3E6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8A66FF"/>
+      <stop offset="1" stop-color="#1FC8EA"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="660" height="400" fill="url(#bg)"/>
+  <rect width="660" height="400" fill="url(#glowL)"/>
+  <rect width="660" height="400" fill="url(#glowR)"/>
+  <ellipse cx="330" cy="0" rx="520" ry="120" fill="url(#sheen)" opacity="0.7"/>
+  <!-- arrow between the two icons -->
+  <g opacity="0.9">
+    <path d="M262 190 Q330 160 398 190" fill="none" stroke="url(#arrow)" stroke-width="7" stroke-linecap="round"/>
+    <path d="M384 172 L404 193 L377 200" fill="none" stroke="#1FC8EA" stroke-width="7"
+          stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="330" y="330" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, Arial"
+        font-size="17" font-weight="600" fill="#3B3A6B">Drag Ablage into Applications</text>
+  <text x="330" y="356" text-anchor="middle" font-family="-apple-system, Helvetica Neue, Helvetica, Arial"
+        font-size="12.5" fill="#6B6A92">Blocked on first launch? System Settings → Privacy &amp; Security → Open Anyway</text>
+</svg>

@@ -1,0 +1,829 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import ImageIO
+import Carbon
+import QuickLookThumbnailing
+
+// MARK: - Model
+
+enum TargetKind: String, Codable { case folder, app, script, shortcut }
+
+struct Target: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var kind: TargetKind
+    var path: String
+    var url: URL { URL(fileURLWithPath: path) }
+    var name: String {
+        if kind == .shortcut { return path }
+        if kind == .script { return url.deletingPathExtension().lastPathComponent }
+        return FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "")
+    }
+}
+
+final class AppModel: ObservableObject {
+    @Published var targets: [Target] = [] { didSet { save() } }
+    @Published var shelf: [URL] = []
+    @Published var status: String = "Drop files onto a tile"
+    var closePanel: () -> Void = {}
+    var hidePanelForModal: () -> Void = {}
+    var onNewScreenshot: (URL) -> Void = { _ in }
+    @Published var availableShortcuts: [String] = []
+    @Published var screenshotsToShelf: Bool = UserDefaults.standard.bool(forKey: "screenshotsToShelf") {
+        didSet { UserDefaults.standard.set(screenshotsToShelf, forKey: "screenshotsToShelf"); updateScreenshotWatch() }
+    }
+    private var screenshotQuery: NSMetadataQuery?
+    private let launchDate = Date()
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "targets"),
+           let t = try? JSONDecoder().decode([Target].self, from: data) {
+            targets = t.filter { $0.kind == .shortcut || FileManager.default.fileExists(atPath: $0.path) }
+        } else {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            targets = ["Desktop", "Documents", "Downloads"].map {
+                Target(kind: .folder, path: home.appendingPathComponent($0).path)
+            }
+        }
+        refreshShortcuts()
+        updateScreenshotWatch()
+    }
+
+    // MARK: Shortcuts & scripts
+
+    func refreshShortcuts() {
+        DispatchQueue.global(qos: .utility).async {
+            let (code, out) = runProcess("/usr/bin/shortcuts", ["list"])
+            let names = code == 0 ? out.split(separator: "\n").map(String.init).filter { !$0.isEmpty }.sorted() : []
+            DispatchQueue.main.async { self.availableShortcuts = names }
+        }
+    }
+
+    func runScript(_ urls: [URL], _ t: Target) {
+        status = "Running \(t.name) …"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let isExec = FileManager.default.isExecutableFile(atPath: t.path)
+            let (code, out) = isExec ? runProcess(t.path, urls.map(\.path))
+                                     : runProcess("/bin/zsh", [t.path] + urls.map(\.path))
+            self.finish(code: code, output: out, name: t.name)
+        }
+    }
+
+    func runShortcut(_ urls: [URL], _ t: Target) {
+        status = "Running shortcut “\(t.name)” …"
+        DispatchQueue.global(qos: .userInitiated).async {
+            var args = ["run", t.path]
+            for u in urls { args += ["--input-path", u.path] }
+            let (code, out) = runProcess("/usr/bin/shortcuts", args)
+            self.finish(code: code, output: out, name: t.name)
+        }
+    }
+
+    /// Shows the last output line; if it looks like a URL it is copied to the clipboard.
+    private func finish(code: Int32, output: String, name: String) {
+        let last = output.split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        if code != 0 { report("\(name) failed: \(last.isEmpty ? "exit code \(code)" : last)", close: false); return }
+        if last.hasPrefix("http://") || last.hasPrefix("https://") {
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(last, forType: .string)
+            }
+            report("Link copied: \(last)")
+        } else {
+            report(last.isEmpty ? "\(name) done" : last)
+        }
+    }
+
+    // MARK: Screenshots
+
+    private var screenshotSource: DispatchSourceFileSystemObject?
+    private var knownFiles: Set<String> = []
+    private var screenshotDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")
+
+    /// Folder macOS saves screenshots to (setting from com.apple.screencapture).
+    private func currentScreenshotDir() -> URL {
+        if let loc = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"), !loc.isEmpty {
+            return URL(fileURLWithPath: (loc as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")
+    }
+
+    private func listDir() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: screenshotDir.path)) ?? [])
+    }
+
+    private func updateScreenshotWatch() {
+        screenshotSource?.cancel()
+        screenshotSource = nil
+        guard screenshotsToShelf else { return }
+        screenshotDir = currentScreenshotDir()
+        knownFiles = listDir()
+        let fd = open(screenshotDir.path, O_EVTONLY)
+        guard fd >= 0 else { status = "Screenshot folder not readable"; return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        src.setEventHandler { [weak self] in
+            // macOS writes a hidden temp file first and renames it – wait a moment.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.scanForScreenshots() }
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        screenshotSource = src
+    }
+
+    private func scanForScreenshots() {
+        let now = listDir()
+        let added = now.subtracting(knownFiles).filter { !$0.hasPrefix(".") }
+        knownFiles = now
+        checkCaptures(added.sorted().map { screenshotDir.appendingPathComponent($0) }, attempt: 0)
+    }
+
+    /// Screenshots carry kMDItemIsScreenCapture, screen recordings kMDItemIsScreenRecording.
+    /// macOS sometimes tags a file a moment after it appears, so untagged files are checked again a few times.
+    private func checkCaptures(_ urls: [URL], attempt: Int) {
+        func has(_ u: URL, _ name: String) -> Bool { getxattr(u.path, name, nil, 0, 0, 0) >= 0 }
+        let recordings = urls.filter { has($0, "com.apple.metadata:kMDItemIsScreenRecording") }
+        let captures = urls.filter { has($0, "com.apple.metadata:kMDItemIsScreenCapture") || recordings.contains($0) }
+        let pending = urls.filter { !captures.contains($0) && FileManager.default.fileExists(atPath: $0.path) }
+        if !pending.isEmpty, attempt < 5 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.checkCaptures(pending, attempt: attempt + 1) }
+        }
+        guard !captures.isEmpty else { return }
+        addToShelf(captures)
+        status = recordings.count == captures.count ? "Screen recording added to shelf" : "Screenshot added to shelf"
+        onNewScreenshot(captures.last!)
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(targets) { UserDefaults.standard.set(data, forKey: "targets") }
+    }
+
+    func report(_ msg: String, close: Bool = true) {
+        DispatchQueue.main.async {
+            self.status = msg
+            if close { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.closePanel() } }
+        }
+    }
+
+    // MARK: Actions
+
+    func drop(_ urls: [URL], on target: Target, copy: Bool) {
+        guard !urls.isEmpty else { return }
+        switch target.kind {
+        case .script: runScript(urls, target)
+        case .shortcut: runShortcut(urls, target)
+        case .app:
+            NSWorkspace.shared.open(urls, withApplicationAt: target.url, configuration: NSWorkspace.OpenConfiguration())
+            report("Opened \(urls.count) file(s) in \(target.name)")
+        case .folder:
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fm = FileManager.default
+                var ok = 0, errors: [String] = []
+                for u in urls {
+                    let dest = uniqueURL(target.url.appendingPathComponent(u.lastPathComponent))
+                    do {
+                        if copy { try fm.copyItem(at: u, to: dest) } else { try fm.moveItem(at: u, to: dest) }
+                        ok += 1
+                    } catch { errors.append(error.localizedDescription) }
+                }
+                let verb = copy ? "Copied" : "Moved"
+                self.report(errors.isEmpty ? "\(verb) \(ok) file(s) to \(target.name)"
+                                           : "Error: \(errors.first!)", close: errors.isEmpty)
+                DispatchQueue.main.async { if !copy { self.shelf.removeAll { urls.contains($0) } } }
+            }
+        }
+    }
+
+    func airdrop(_ urls: [URL]) {
+        guard let s = NSSharingService(named: .sendViaAirDrop), s.canPerform(withItems: urls) else {
+            report("AirDrop not available", close: false); return
+        }
+        closePanel()
+        s.perform(withItems: urls)
+    }
+
+    func zip(_ urls: [URL]) {
+        guard let first = urls.first else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let dir = first.deletingLastPathComponent()
+            let p = Process()
+            let out: URL
+            if urls.count == 1 {
+                out = uniqueURL(dir.appendingPathComponent(first.lastPathComponent + ".zip"))
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                p.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", first.path, out.path]
+            } else {
+                out = uniqueURL(dir.appendingPathComponent("Archive.zip"))
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                p.currentDirectoryURL = dir
+                p.arguments = ["-r", "-q", "-X", out.path] + urls.map {
+                    $0.deletingLastPathComponent() == dir ? $0.lastPathComponent : $0.path
+                }
+            }
+            do {
+                try p.run(); p.waitUntilExit()
+                self.report(p.terminationStatus == 0 ? "Created \(out.lastPathComponent)" : "Zip failed",
+                            close: p.terminationStatus == 0)
+                if p.terminationStatus == 0 { NSWorkspace.shared.activateFileViewerSelecting([out]) }
+            } catch { self.report("Error: \(error.localizedDescription)", close: false) }
+        }
+    }
+
+    func copyPaths(_ urls: [URL]) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        report("Copied \(urls.count) path(s)")
+    }
+
+    func shrinkImages(_ urls: [URL]) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var n = 0
+            for u in urls {
+                guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { continue }
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1600,
+                ]
+                guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { continue }
+                let base = u.deletingPathExtension().lastPathComponent
+                let out = uniqueURL(u.deletingLastPathComponent().appendingPathComponent("\(base)-small.jpg"))
+                guard let dst = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { continue }
+                CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+                if CGImageDestinationFinalize(dst) { n += 1 }
+            }
+            self.report(n > 0 ? "Resized \(n) image(s)" : "No images found", close: n > 0)
+        }
+    }
+
+    func addToShelf(_ urls: [URL]) {
+        for u in urls where !shelf.contains(u) { shelf.append(u) }
+        status = "\(shelf.count) file(s) on the shelf"
+    }
+
+    func addTarget(kind: TargetKind) {
+        hidePanelForModal()
+        NSApp.activate(ignoringOtherApps: true)
+        let p = NSOpenPanel()
+        p.canChooseDirectories = kind == .folder
+        p.canChooseFiles = kind != .folder
+        p.allowsMultipleSelection = true
+        if kind == .app {
+            p.allowedContentTypes = [.application]
+            p.directoryURL = URL(fileURLWithPath: "/Applications")
+        }
+        p.prompt = "Add"
+        if p.runModal() == .OK {
+            for u in p.urls where !targets.contains(where: { $0.path == u.path }) {
+                targets.append(Target(kind: kind, path: u.path))
+            }
+        }
+    }
+
+    func addShortcut(_ name: String) {
+        if !targets.contains(where: { $0.kind == .shortcut && $0.path == name }) {
+            targets.append(Target(kind: .shortcut, path: name))
+        }
+    }
+}
+
+func runProcess(_ exe: String, _ args: [String]) -> (Int32, String) {
+    let p = Process(), pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: exe)
+    p.arguments = args
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    p.environment = env
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { return (-1, error.localizedDescription) }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+func uniqueURL(_ u: URL) -> URL {
+    let fm = FileManager.default
+    let base = u.deletingPathExtension().lastPathComponent, ext = u.pathExtension
+    var c = u, i = 2
+    while fm.fileExists(atPath: c.path) {
+        c = u.deletingLastPathComponent().appendingPathComponent(ext.isEmpty ? "\(base) \(i)" : "\(base) \(i).\(ext)")
+        i += 1
+    }
+    return c
+}
+
+// MARK: - Views
+
+// MARK: - Native style (Apple HIG)
+//
+// Panel and preview popup float above other apps like a popover, so they use Liquid Glass
+// (regular variant) on macOS 26 and the standard popover material before that.
+// Everything inside is content: plain system fills, SF Symbols in system colors, no custom gloss.
+
+/// Background for floating surfaces (panel, preview popup).
+struct FloatingSurface: ViewModifier {
+    var radius: CGFloat = 20
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(.separator, lineWidth: 0.5))
+        }
+    }
+}
+
+/// Plain content tile: quiet system fill, accent highlight while something is dragged over it.
+struct TileBackground: ViewModifier {
+    var highlighted = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        content
+            .background(shape.fill(highlighted ? AnyShapeStyle(Color.accentColor.opacity(0.2))
+                                               : AnyShapeStyle(.quaternary.opacity(0.6))))
+            .overlay(shape.strokeBorder(Color.accentColor, lineWidth: highlighted ? 2 : 0))
+    }
+}
+
+// MARK: - Drop routing
+//
+// SwiftUI's .onDrop doesn't receive drops in a floating panel shown mid-drag on macOS 26,
+// so the panel's AppKit view takes every drop itself and hands it to the zone under the cursor.
+// Zones (tiles, shelf) report their frames with a preference.
+
+struct DropZone: Equatable {
+    let id: String
+    let frame: CGRect
+    let action: (_ urls: [URL], _ option: Bool) -> Void
+    static func == (a: DropZone, b: DropZone) -> Bool { a.id == b.id && a.frame == b.frame }
+}
+
+struct DropZonesKey: PreferenceKey {
+    static let defaultValue: [DropZone] = []
+    static func reduce(value: inout [DropZone], nextValue: () -> [DropZone]) { value += nextValue() }
+}
+
+@MainActor final class DropRouter: ObservableObject {
+    @Published var hovered: String?
+    var zones: [DropZone] = []
+    func zone(at p: CGPoint) -> DropZone? { zones.first { $0.frame.contains(p) } }
+}
+
+extension View {
+    /// Marks this view as a drop zone with the given id.
+    func dropZone(_ id: String, action: @escaping (_ urls: [URL], _ option: Bool) -> Void) -> some View {
+        background(GeometryReader { g in
+            Color.clear.preference(key: DropZonesKey.self,
+                                   value: [DropZone(id: id, frame: g.frame(in: .named("panel")), action: action)])
+        })
+    }
+}
+
+/// Panel root view: registers for file drags and routes them to the zone under the cursor.
+final class PanelHostingView: NSHostingView<AnyView> {
+    let router: DropRouter
+
+    init(model: AppModel, router: DropRouter) {
+        self.router = router
+        super.init(rootView: AnyView(PanelView(model: model).environmentObject(router)))
+        registerForDraggedTypes([.fileURL])
+    }
+    required init(rootView: AnyView) { fatalError() }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func point(_ info: NSDraggingInfo) -> CGPoint {
+        let p = convert(info.draggingLocation, from: nil)
+        return isFlipped ? p : CGPoint(x: p.x, y: bounds.height - p.y)
+    }
+    private func update(_ info: NSDraggingInfo) -> NSDragOperation {
+        let z = router.zone(at: point(info))
+        if router.hovered != z?.id { router.hovered = z?.id }
+        return z == nil ? [] : .copy
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { update(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { update(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { router.hovered = nil }
+    override func draggingEnded(_ sender: NSDraggingInfo) { router.hovered = nil }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        router.hovered = nil
+        guard let z = router.zone(at: point(sender)) else { return false }
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                    options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard !urls.isEmpty else { return false }
+        let option = NSEvent.modifierFlags.contains(.option)
+        DispatchQueue.main.async { z.action(urls, option) }
+        return true
+    }
+}
+
+struct Tile: View {
+    let title: String
+    var image: NSImage? = nil
+    var symbol: String? = nil
+    var tint: NSColor = .controlAccentColor
+    let onDrop: (_ urls: [URL], _ option: Bool) -> Void
+    var onRemove: (() -> Void)? = nil
+    @EnvironmentObject var router: DropRouter
+    private var hover: Bool { router.hovered == "tile:" + title }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Group {
+                if let image {
+                    Image(nsImage: image).resizable().interpolation(.high)
+                        .frame(width: 44, height: 44)
+                } else if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 26, weight: .regular))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color(nsColor: tint))
+                }
+            }
+            .frame(width: 48, height: 48)
+            Text(title).font(.system(size: 11, weight: .medium)).lineLimit(2)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        }
+        .padding(8)
+        .frame(width: 92, height: 100)
+        .modifier(TileBackground(highlighted: hover))
+        .animation(.easeOut(duration: 0.15), value: hover)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .dropZone("tile:" + title, action: onDrop)
+        .contextMenu { if let onRemove { Button("Remove", role: .destructive, action: onRemove) } }
+        .help(title)
+    }
+}
+
+/// Quick Look thumbnail; shows the regular file icon until it is ready.
+struct Thumb: View {
+    let url: URL
+    let size: CGSize
+    @State private var image: NSImage?
+
+    var body: some View {
+        Image(nsImage: image ?? NSWorkspace.shared.icon(forFile: url.path))
+            .resizable().aspectRatio(contentMode: .fit)
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .task(id: url) {
+                let req = QLThumbnailGenerator.Request(fileAt: url, size: size,
+                    scale: NSScreen.main?.backingScaleFactor ?? 2, representationTypes: .thumbnail)
+                if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: req) {
+                    image = rep.nsImage
+                }
+            }
+    }
+}
+
+struct ShelfItem: View {
+    let url: URL
+    var body: some View {
+        VStack(spacing: 3) {
+            Thumb(url: url, size: CGSize(width: 56, height: 44))
+            Text(url.lastPathComponent).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+        }
+        .frame(width: 68)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
+        .onDrag { NSItemProvider(object: url as NSURL) }
+        .help(url.path)
+    }
+}
+
+struct PanelView: View {
+    @ObservedObject var model: AppModel
+    @EnvironmentObject var router: DropRouter
+    private var shelfHover: Bool { router.hovered == "shelf" }
+    let columns = Array(repeating: GridItem(.fixed(92), spacing: 10), count: 4)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 22, height: 22)
+                    Text("Ablage").font(.headline)
+                }
+                Spacer()
+                Menu {
+                    Button("Add Folder…") { model.addTarget(kind: .folder) }
+                    Button("Add App…") { model.addTarget(kind: .app) }
+                    Button("Add Script…") { model.addTarget(kind: .script) }
+                    Menu("Add Shortcut") {
+                        if model.availableShortcuts.isEmpty { Text("No shortcuts found") }
+                        ForEach(model.availableShortcuts, id: \.self) { n in Button(n) { model.addShortcut(n) } }
+                    }
+                    Divider()
+                    Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
+                    Divider()
+                    Button("Quit Ablage") { NSApp.terminate(nil) }
+                } label: { Image(systemName: "plus").font(.system(size: 13, weight: .semibold)) }
+                .accessibilityLabel("Add or configure")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
+
+            Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                Tile(title: "AirDrop", symbol: "dot.radiowaves.left.and.right", tint: .systemBlue) { u, _ in model.airdrop(u) }
+                Tile(title: "Create Zip", symbol: "doc.zipper", tint: .systemOrange) { u, _ in model.zip(u) }
+                Tile(title: "Resize Images", symbol: "photo.badge.arrow.down", tint: .systemPink) { u, _ in model.shrinkImages(u) }
+                Tile(title: "Copy Path", symbol: "link", tint: .systemGray) { u, _ in model.copyPaths(u) }
+                Tile(title: "Compress PDF", symbol: "arrow.down.doc.fill", tint: .systemRed) { u, _ in model.compressPDFs(u) }
+                Tile(title: "Convert", symbol: "arrow.triangle.2.circlepath", tint: .systemGreen) { u, _ in model.showConvertMenu(u) }
+                ForEach(model.targets) { t in
+                    Tile(title: t.name,
+                         image: t.kind == .shortcut ? nil : NSWorkspace.shared.icon(forFile: t.path),
+                         symbol: "square.stack.3d.up.fill", tint: .systemPurple,
+                         onDrop: { u, option in model.drop(u, on: t, copy: option) },
+                         onRemove: { model.targets.removeAll { $0.id == t.id } })
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Text("Shelf").font(.subheadline.weight(.semibold))
+                Spacer()
+                if !model.shelf.isEmpty {
+                    Button("Clear") { model.shelf.removeAll() }.buttonStyle(.link).font(.caption)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if model.shelf.isEmpty {
+                        Text("Park files here – drag them out again later")
+                            .font(.caption).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                    }
+                    ForEach(model.shelf, id: \.self) { ShelfItem(url: $0) }
+                }
+                .frame(minWidth: 400, minHeight: 72)
+            }
+            .padding(.vertical, 4)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                ZStack {
+                    if shelfHover { shape.fill(Color.accentColor.opacity(0.12)) }
+                    shape.strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .foregroundStyle(shelfHover ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
+                }
+            }
+            .dropZone("shelf") { u, _ in model.addToShelf(u) }
+
+            Text("⌃⌥D opens Ablage · hold ⌥ when dropping on a folder to copy instead of move · right-click a tile to remove it")
+                .font(.system(size: 10)).foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .frame(width: 432)
+        .modifier(FloatingSurface())
+        .coordinateSpace(name: "panel")
+        .onPreferenceChange(DropZonesKey.self) { zones in MainActor.assumeIsolated { router.zones = zones } }
+    }
+}
+
+// MARK: - Status item drop target
+
+final class StatusDropView: NSView {
+    var onEnter: () -> Void = {}
+    var onDropFiles: ([URL]) -> Void = { _ in }
+    var onClick: () -> Void = {}
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+        autoresizingMask = [.width, .height]
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { onEnter(); return .copy }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                    options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        onDropFiles(urls)
+        return true
+    }
+    override func mouseDown(with event: NSEvent) { onClick() }
+}
+
+struct ScreenshotToast: View {
+    let url: URL
+    let onOpen: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Thumb(url: url, size: CGSize(width: 240, height: 150))
+                .overlay {
+                    if (UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie)) == true {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 34)).symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.45))
+                    }
+                }
+                .shadow(radius: 2)
+                .onDrag { NSItemProvider(object: url as NSURL) }
+                .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
+            HStack {
+                Label("On the shelf", systemImage: "tray.full.fill").font(.caption.weight(.semibold))
+                Spacer()
+                Button("Open", action: onOpen).buttonStyle(.link).font(.caption)
+            }
+            Text("Drag out to use · double-click to preview")
+                .font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(width: 264)
+        .modifier(FloatingSurface(radius: 18))
+    }
+}
+
+final class HotKey {
+    private var ref: EventHotKeyRef?
+    nonisolated(unsafe) static var action: (() -> Void)?
+
+    init(keyCode: UInt32, modifiers: UInt32, action: @escaping () -> Void) {
+        HotKey.action = action
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { HotKey.action?() }
+            return noErr
+        }, 1, &spec, nil, nil)
+        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x41424C47), id: 1),
+                            GetApplicationEventTarget(), 0, &ref)
+    }
+}
+
+final class FloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    var statusItem: NSStatusItem!
+    var panel: FloatingPanel!
+    var hosting: PanelHostingView!
+    var clickMonitor: Any?
+    var hotKey: HotKey?
+    var backdrop: NSWindow?
+    var toast: FloatingPanel?
+    var toastHide: DispatchWorkItem?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let button = statusItem.button!
+        button.image = NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "Ablage")
+        let dropView = StatusDropView(frame: button.bounds)
+        dropView.onEnter = { [weak self] in self?.showPanel() }
+        dropView.onClick = { [weak self] in self?.togglePanel() }
+        dropView.onDropFiles = { [weak self] urls in self?.model.addToShelf(urls); self?.showPanel() }
+        button.addSubview(dropView)
+
+        hosting = PanelHostingView(model: model, router: DropRouter())
+        panel = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.contentView = hosting
+
+        model.closePanel = { [weak self] in self?.hidePanel() }
+        model.hidePanelForModal = { [weak self] in self?.hidePanel() }
+        model.onNewScreenshot = { [weak self] url in self?.flashIcon(); self?.showToast(url) }
+
+        // For docs/screenshots: `Ablage --show [files…]` opens the panel with files on the shelf,
+        // `Ablage --toast file` shows the screenshot preview, `--dark` forces Dark Mode,
+        // `--backdrop image` puts a neutral wallpaper behind the panel.
+        let args = CommandLine.arguments
+        if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if let i = args.firstIndex(of: "--backdrop"), i + 1 < args.count, let img = NSImage(contentsOfFile: args[i + 1]) {
+            // Neutral wallpaper behind the panel so screenshots don't show the real desktop.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let front = (self.toast?.isVisible == true ? self.toast!.frame : self.panel.frame)
+                let f = front.insetBy(dx: -60, dy: -60)
+                let level = (self.toast?.isVisible == true ? self.toast!.level : self.panel.level)
+                let w = NSWindow(contentRect: f, styleMask: .borderless, backing: .buffered, defer: false)
+                let v = NSImageView(frame: NSRect(origin: .zero, size: f.size))
+                v.image = img; v.imageScaling = .scaleAxesIndependently
+                w.contentView = v
+                w.level = NSWindow.Level(rawValue: level.rawValue - 1)
+                w.orderFrontRegardless()
+                self.backdrop = w
+            }
+        }
+        if let i = args.firstIndex(of: "--show") {
+            model.addToShelf(args[(i + 1)...].map { URL(fileURLWithPath: $0) })
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showPanel() }
+        } else if let i = args.firstIndex(of: "--toast"), i + 1 < args.count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showToast(URL(fileURLWithPath: args[i + 1])) }
+        }
+
+        // ⌃⌥D
+        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
+            self?.togglePanel()
+        }
+
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if e.keyCode == 53 { self?.hidePanel(); return nil }
+            return e
+        }
+    }
+
+    func togglePanel() { panel.isVisible ? hidePanel() : showPanel() }
+
+    func showPanel() {
+        hideToast()
+        guard let bw = statusItem.button?.window else { return }
+        let size = hosting.fittingSize
+        let screen = bw.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        var x = bw.frame.midX - size.width / 2
+        x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
+        panel.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6, width: size.width, height: size.height),
+                       display: true)
+        if !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.15; panel.animator().alphaValue = 1 }
+        }
+        if clickMonitor == nil {
+            clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                self?.hidePanel()
+            }
+        }
+    }
+
+    func showToast(_ url: URL) {
+        guard !panel.isVisible, let bw = statusItem.button?.window else { return }
+        let host = NSHostingView(rootView: ScreenshotToast(url: url) { [weak self] in
+            self?.hideToast(); self?.showPanel()
+        })
+        let size = host.fittingSize
+        let p = toast ?? {
+            let p = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+            p.level = .popUpMenu; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            return p
+        }()
+        toast = p
+        p.contentView = host
+        let screen = bw.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        let x = min(max(bw.frame.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
+        p.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6, width: size.width, height: size.height), display: true)
+        p.alphaValue = 0
+        p.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; p.animator().alphaValue = 1 }
+        scheduleToastHide()
+    }
+
+    /// Fades out after 5 s – stays while the mouse is over it.
+    func scheduleToastHide() {
+        toastHide?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, let t = self.toast else { return }
+            if t.frame.contains(NSEvent.mouseLocation) || NSEvent.pressedMouseButtons != 0 {
+                self.scheduleToastHide()
+            } else { self.hideToast() }
+        }
+        toastHide = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: w)
+    }
+
+    func hideToast() {
+        toastHide?.cancel()
+        guard let t = toast, t.isVisible else { return }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; t.animator().alphaValue = 0 }) { t.orderOut(nil) }
+    }
+
+    func flashIcon() {
+        guard let b = statusItem.button else { return }
+        b.image = NSImage(systemSymbolName: "tray.full.fill", accessibilityDescription: "Ablage")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            b.image = NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "Ablage")
+        }
+    }
+
+    func hidePanel() {
+        panel.orderOut(nil)
+        if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+    }
+}
+
+@main
+struct Main {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}

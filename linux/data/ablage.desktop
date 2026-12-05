@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Ablage
+GenericName=File Drop Shelf
+GenericName[de]=Datei-Ablage
+Comment=Drop files on tiles: move, zip, shrink, convert, park
+Comment[de]=Dateien auf Kacheln ziehen: verschieben, packen, verkleinern, konvertieren, parken
+Exec=ablage %F
+Icon=ablage
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=files;drop;shelf;zip;convert;screenshot;
+Keywords[de]=Dateien;Drop;Ablage;Zip;Konvertieren;Screenshot;
+StartupNotify=false
+SingleMainWindow=true
+Actions=Toggle;
+
+[Desktop Action Toggle]
+Name=Show/Hide Ablage
+Name[de]=Ablage ein-/ausblenden
+Exec=ablage --toggle

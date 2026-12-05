@@ -1,0 +1,227 @@
+<div align="center">
+
+<img src="assets/logo.png" width="160" alt="Ablage logo">
+
+# Ablage
+
+**Drop files on your menu bar and let Ablage do the rest.**
+
+Move, copy, zip, convert, compress PDFs, AirDrop, or just park files for later.
+All in one drag, no Finder juggling.
+
+[![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)](#-macos)
+[![Linux](https://img.shields.io/badge/Linux-GTK%203-FCC624?logo=linux&logoColor=black)](#-linux)
+[![Swift](https://img.shields.io/badge/Swift-SwiftUI%20%2B%20AppKit-F05138?logo=swift&logoColor=white)](macos/Sources)
+[![Python](https://img.shields.io/badge/Python-3%20%2B%20PyGObject-3776AB?logo=python&logoColor=white)](linux/ablage)
+[![ffmpeg](https://img.shields.io/badge/ffmpeg-optional-007808?logo=ffmpeg&logoColor=white)](#-ffmpeg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
+[**⬇️ Download**](../../releases/latest) · [Website](https://leinz.dev/ablage/) · [Features](#-features) · [Install](#-install) · [Custom scripts](#-custom-scripts--shortcuts) · [Build](#%EF%B8%8F-build-it-yourself)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-panel-dark.png">
+  <img src="assets/screenshot-panel.png" width="440" alt="Ablage panel with action tiles and the shelf">
+</picture>
+
+<br><br>
+
+<a href="https://leinz.dev/ablage/"><img src="docs/media/demo-poster.jpg" width="640" alt="Demo video: see Ablage in action"></a><br>
+<sub>▶️ <a href="https://leinz.dev/ablage/">Watch the demo (37 s)</a></sub>
+
+</div>
+
+---
+
+## ✨ Features
+
+Ablage lives as a small icon in your menu bar (macOS) or system tray (Linux). Drag files onto it or press **⌃⌥D**, and a grid of tiles pops up. Every tile is an action.
+
+| | Tile | What happens |
+|---|---|---|
+| 📁 | **Folders** | Files are **moved** there. Hold **⌥** (Linux: Ctrl/Alt) to **copy**. Nothing is ever overwritten: `Name` becomes `Name 2`. |
+| 🚀 | **Apps** | Opens the files in that app. |
+| 📡 | **AirDrop** | Sends the files via AirDrop (Linux: to your phone via KDE Connect). |
+| 🗜️ | **Create Zip** | Packs files and folders into a zip archive. |
+| 🖼️ | **Resize Images** | Saves a copy at max. 1600 px as `Name-small.jpg`. |
+| 📕 | **Compress PDF** | Recompresses the images inside a PDF and keeps text sharp. Typically **80–90 % smaller**. *(macOS)* |
+| 🔄 | **Convert** | Images, PDFs, video, audio and documents to other formats ([see below](#-convert)). |
+| 🔗 | **Copy Path** | Puts the file paths on the clipboard. |
+| ⚙️ | **Custom scripts** | Any shell, Python or other script as a tile. |
+| ✨ | **Shortcuts** | Any Apple Shortcut as a tile. *(macOS)* |
+
+### 🗂️ The shelf
+
+A parking spot for files. Drop them on the shelf and drag them out later into Mail, Slack, another folder, wherever. With real thumbnails; double-click opens a file.
+
+### 📸 Collect screenshots & screen recordings automatically
+
+<img src="assets/screenshot-toast.png" width="300" align="right" alt="Screenshot preview popup">
+
+Turn it on, and every new screenshot lands on the shelf automatically. So does every screen recording (⇧⌘5) once you stop it *(macOS)*. A small **preview popup** appears that you can drag the file straight out of, so you never have to dig through your desktop again.
+
+It stays put while your mouse is over it and fades away after 5 seconds.
+
+<br clear="right">
+
+### 🔄 Convert
+
+Drop files on **Convert**, and a menu shows the formats that fit:
+
+| From | To |
+|---|---|
+| Images (incl. HEIC from iPhone) | JPEG · PNG · HEIC · TIFF · WebP¹ · PDF (several images → one PDF) |
+| PDF | PNG/JPEG per page · text · **merge** several PDFs |
+| Video (MP4, MOV, MKV¹, WebM¹, AVI¹ …) | MP4 (H.264) · MP4 720p · compressed MP4 · MOV (HEVC) · WebM (VP9)¹ · MKV¹ · **GIF**¹ · audio only (MP3¹ / M4A / WAV¹) |
+| Audio (MP3, M4A, WAV, FLAC¹, OGG¹, Opus¹ …) | MP3¹ · M4A · FLAC¹ · WAV · OGG¹ · Opus¹ · AIFF |
+| Documents | DOCX · RTF · TXT · HTML · ODT *(macOS)* |
+
+¹ needs [ffmpeg](#-ffmpeg)
+
+Everything runs locally. Nothing is uploaded, and your original file is always kept.
+
+---
+
+## 📦 Install
+
+### 🍎 macOS
+
+1. Download **[Ablage-macOS.dmg](../../releases/latest)** and open it
+2. Drag **Ablage** onto **Applications**
+3. Launch Ablage from your Applications folder
+
+> **"Ablage" Not Opened?** Ablage isn't notarized by Apple yet, so macOS blocks it on first launch.
+> Click **Done** (not *Move to Trash*), then open **System Settings → Privacy & Security**,
+> scroll down to *"Ablage" was blocked …* and click **Open Anyway**. You only have to do this once.
+>
+> Or, in Terminal:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Ablage.app
+> ```
+
+Prefer a zip? `Ablage-macOS.zip` is in the release too.
+
+Runs on **Apple Silicon and Intel** (universal binary), **macOS 14 Sonoma** or later.
+
+### 🐧 Linux
+
+1. Download **[Ablage-Linux.tar.gz](../../releases/latest)** and extract it
+2. Install the dependencies:
+
+   ```bash
+   # Debian / Ubuntu / Mint
+   sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 python3-pil ffmpeg
+   ```
+   ```bash
+   # Fedora
+   sudo dnf install python3-gobject gtk3 libappindicator-gtk3 python3-pillow ffmpeg
+   ```
+   ```bash
+   # Arch
+   sudo pacman -S python-gobject gtk3 libayatana-appindicator python-pillow ffmpeg
+   ```
+3. Install (no sudo, goes to `~/.local`):
+   ```bash
+   ./install.sh --autostart
+   ```
+
+Keyboard shortcut, GNOME tray and more details are in the [Linux README](linux/README.md).
+
+### 🎬 ffmpeg
+
+ffmpeg is **optional**. Without it, Ablage converts the formats macOS supports out of the box. With it, you get WebM, MKV, GIF, MP3, FLAC, OGG, Opus, WebP and many more input formats.
+
+```bash
+brew install ffmpeg          # macOS
+```
+```bash
+sudo apt install ffmpeg      # Debian / Ubuntu
+```
+
+Ablage finds ffmpeg automatically (Homebrew, MacPorts, `/usr/local` or your `PATH` on Linux). No restart needed.
+
+---
+
+## ⌨️ Usage
+
+| Action | How |
+|---|---|
+| Open Ablage | Drag files onto the menu bar icon · click the icon · **⌃⌥D** |
+| Copy instead of move | Hold **⌥** while dropping on a folder |
+| Add a tile | **＋** → folder / app / script / shortcut |
+| Remove a tile | Right-click the tile |
+| Close | **Esc** or click anywhere else |
+
+---
+
+## 🧩 Custom scripts & shortcuts
+
+Any executable script can become a tile. Ablage passes the dropped files as arguments:
+
+```bash
+#!/bin/zsh
+# Example: prefix every file name with today's date
+d=$(date +%Y-%m-%d)
+for f in "$@"; do
+  mv -n "$f" "$(dirname "$f")/$d $(basename "$f")"
+done
+echo "Renamed $# file(s)"
+```
+
+- The **last line of output** is shown in the Ablage panel.
+- If it's a **URL**, it's copied to the clipboard automatically. Perfect for your own upload scripts (S3, Nextcloud, your own server …).
+- On macOS you can also add any **Shortcut** as a tile. It receives the files as input.
+
+Examples are in [`macos/scripts`](macos/scripts) and [`linux/scripts`](linux/scripts).
+
+---
+
+## 🛠️ Build it yourself
+
+**macOS:** All you need is Xcode or the Command Line Tools, no Xcode project.
+
+```bash
+cd macos
+./build.sh            # → build/Ablage.app
+./build.sh --release  # → also build/Ablage-macOS.dmg + .zip
+```
+
+**Linux:** Nothing to build, just run it:
+
+```bash
+cd linux
+bin/ablage
+python3 -m unittest discover -s tests   # tests for the file actions
+```
+
+### Project structure
+
+```
+├── macos/
+│   ├── Sources/main.swift      # app, menu bar, panel, shelf, screenshots, hotkey
+│   ├── Sources/Convert.swift   # Compress PDF & Convert (incl. ffmpeg)
+│   ├── assets/                 # app icon (Icon Composer), DMG background
+│   └── build.sh
+├── linux/
+│   ├── ablage/core.py          # file actions (no GUI, tested)
+│   ├── ablage/app.py           # GTK UI & tray
+│   └── install.sh
+└── assets/                     # logo & screenshots
+```
+
+---
+
+## 🔒 Privacy
+
+Ablage makes **no network connections**: no tracking, no cloud, no telemetry. Every action runs locally. Uploads only happen if you set up a script for that yourself.
+
+---
+
+## 📄 License
+
+[MIT](LICENSE). Use it, change it, share it.
+
+<div align="center">
+<sub>Made with ❤️ & Claude</sub>
+</div>

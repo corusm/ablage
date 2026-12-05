@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ablage – drop files on your menu bar</title>
+  <meta name="description" content="Ablage is a free menu bar app for macOS and Linux. Drop files on it to move, zip, convert, compress PDFs, AirDrop or park them for later.">
+  <meta property="og:title" content="Ablage – drop files on your menu bar">
+  <meta property="og:description" content="Move, zip, convert and compress files with one drag. Free for macOS and Linux.">
+  <meta property="og:image" content="img/logo.png">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="img/favicon.png">
+  <style>
+    :root {
+      --bg: #fbfbfd;
+      --bg-alt: #f2f2f7;
+      --card: #ffffff;
+      --text: #1d1d1f;
+      --text-2: #6e6e73;
+      --line: rgba(0, 0, 0, 0.08);
+      --accent: #0071e3;
+      --accent-hover: #0077ed;
+      --radius: 18px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #000000;
+        --bg-alt: #111113;
+        --card: #1c1c1e;
+        --text: #f5f5f7;
+        --text-2: #a1a1a6;
+        --line: rgba(255, 255, 255, 0.12);
+        --accent: #2997ff;
+        --accent-hover: #47a6ff;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 0 22px; }
+
+    /* Nav */
+    nav {
+      position: sticky; top: 0; z-index: 10;
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      background: color-mix(in srgb, var(--bg) 72%, transparent);
+      border-bottom: 1px solid var(--line);
+    }
+    nav .wrap { display: flex; align-items: center; height: 52px; gap: 10px; }
+    nav img { width: 26px; height: 26px; }
+    nav strong { font-size: 17px; font-weight: 600; }
+    nav .links { margin-left: auto; display: flex; gap: 22px; font-size: 14px; }
+    nav .links a { color: var(--text-2); }
+    nav .links a:hover { color: var(--text); text-decoration: none; }
+
+    /* Hero */
+    .hero { text-align: center; padding: 72px 0 40px; }
+    .hero img.icon { width: 128px; height: 128px; }
+    .hero h1 {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      font-size: clamp(44px, 7vw, 72px); line-height: 1.05; letter-spacing: -0.02em;
+      margin: 18px 0 10px; font-weight: 700;
+    }
+    .hero p.lead { font-size: clamp(19px, 2.4vw, 24px); color: var(--text-2); margin: 0 auto 30px; max-width: 640px; }
+    .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 12px 22px; border-radius: 980px; font-size: 17px; font-weight: 500;
+      background: var(--accent); color: #fff;
+    }
+    .btn:hover { background: var(--accent-hover); text-decoration: none; }
+    .btn.secondary { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .btn.secondary:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+    .meta { margin-top: 14px; font-size: 13px; color: var(--text-2); }
+
+    .shot { display: flex; justify-content: center; padding: 30px 0 80px; }
+    .demo { padding: 20px 0 80px; text-align: center; }
+    .demo video { width: min(960px, 100%); aspect-ratio: 3 / 2; border-radius: 14px; display: block; margin: 0 auto;
+                  background: #cfd3f2; box-shadow: 0 30px 70px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.1); }
+    .demo .caption { color: var(--text-2); font-size: 15px; margin: 18px auto 0; max-width: 640px; }
+    @media (prefers-reduced-motion: reduce) { .demo video { animation: none; } }
+    .shot img { width: min(460px, 100%); height: auto; filter: drop-shadow(0 30px 60px rgba(0, 0, 0, 0.18)); }
+
+    /* Sections */
+    section { padding: 80px 0; }
+    section.alt { background: var(--bg-alt); }
+    h2 {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      font-size: clamp(32px, 4.5vw, 48px); letter-spacing: -0.015em; line-height: 1.1;
+      text-align: center; margin: 0 0 12px;
+    }
+    .sub { text-align: center; color: var(--text-2); font-size: 19px; margin: 0 auto 48px; max-width: 620px; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border-radius: var(--radius); padding: 24px; border: 1px solid var(--line); }
+    .card .ic { font-size: 28px; line-height: 1; }
+    .card h3 { margin: 14px 0 6px; font-size: 19px; }
+    .card p { margin: 0; color: var(--text-2); font-size: 15px; }
+    .tag { font-size: 11px; font-weight: 600; color: var(--text-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; margin-left: 6px; vertical-align: 2px; }
+
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: center; }
+    .split img { width: 100%; max-width: 340px; justify-self: center; filter: drop-shadow(0 20px 40px rgba(0, 0, 0, 0.15)); }
+    .split h2, .split .sub { text-align: left; margin-left: 0; }
+    @media (max-width: 760px) {
+      .split { grid-template-columns: 1fr; }
+      .split h2, .split .sub { text-align: center; margin-left: auto; }
+      nav .links a.hide-s { display: none; }
+    }
+
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); font-size: 15px; }
+    th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    th { font-size: 13px; color: var(--text-2); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+    td:first-child { font-weight: 600; white-space: nowrap; }
+    .note { color: var(--text-2); font-size: 13px; margin-top: 12px; text-align: center; }
+
+    .install { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .install ol { margin: 10px 0 0; padding-left: 20px; color: var(--text-2); }
+    .install li { margin: 6px 0; }
+    .install li b { color: var(--text); font-weight: 600; }
+    code, pre {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px;
+      background: var(--bg-alt); border-radius: 8px;
+    }
+    code { padding: 2px 6px; }
+    pre { padding: 12px 14px; overflow-x: auto; margin: 12px 0 0; }
+    .hint { margin-top: 14px; font-size: 14px; color: var(--text-2); border-left: 3px solid var(--accent); padding-left: 12px; }
+
+    footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--text-2); font-size: 13px; }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+  </style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <img src="img/logo.png" alt="">
+    <strong>Ablage</strong>
+    <div class="links">
+      <a href="#features" class="hide-s">Features</a>
+      <a href="#convert" class="hide-s">Convert</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/corusm/ablage">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero wrap">
+  <img class="icon" src="img/logo.png" alt="Ablage app icon">
+  <h1>Ablage</h1>
+  <p class="lead">Drop files on your menu bar. Move, zip, convert, compress or park them, all in one drag.</p>
+  <div class="buttons">
+    <a class="btn" href="https://github.com/corusm/ablage/releases/latest/download/Ablage-macOS.dmg">
+      Download for Mac
+    </a>
+    <a class="btn secondary" href="https://github.com/corusm/ablage/releases/latest/download/Ablage-Linux.tar.gz">Download for Linux</a>
+  </div>
+  <p class="meta">Free &amp; open source · macOS 14 or later · Apple Silicon &amp; Intel · Linux (GTK)</p>
+</header>
+
+<div class="demo wrap">
+  <video src="media/demo.mp4" poster="media/demo-poster.jpg" autoplay muted loop playsinline preload="metadata"
+         aria-label="Demo: dragging files onto the Ablage menu bar icon to convert an image, compress a PDF, park files on the shelf and grab a screenshot"></video>
+  <p class="caption">Convert a photo, compress a PDF, park files on the shelf and grab a screenshot, all from the menu bar.</p>
+</div>
+
+<section id="features" class="alt">
+  <div class="wrap">
+    <h2>Every tile is an action.</h2>
+    <p class="sub">Drag files onto the menu bar icon or press <b>⌃⌥D</b>. Then drop them on what you want to happen.</p>
+    <div class="grid">
+      <div class="card"><div class="ic">📁</div><h3>Folders</h3><p>Move files with one drop, hold ⌥ to copy. Nothing is ever overwritten.</p></div>
+      <div class="card"><div class="ic">🚀</div><h3>Apps</h3><p>Open files directly in the app of your choice.</p></div>
+      <div class="card"><div class="ic">📡</div><h3>AirDrop</h3><p>Send files to nearby devices. On Linux: to your phone via KDE Connect.</p></div>
+      <div class="card"><div class="ic">🗜️</div><h3>Create Zip</h3><p>Pack files and folders into an archive right next to them.</p></div>
+      <div class="card"><div class="ic">📕</div><h3>Compress PDF <span class="tag">Mac</span></h3><p>Shrinks scans and image-heavy PDFs by 80–90 % while text stays sharp.</p></div>
+      <div class="card"><div class="ic">🔄</div><h3>Convert</h3><p>Images, PDFs, video, audio and documents into the format you need.</p></div>
+      <div class="card"><div class="ic">🖼️</div><h3>Resize Images</h3><p>A smaller copy, ready for email or chat.</p></div>
+      <div class="card"><div class="ic">⚙️</div><h3>Scripts &amp; Shortcuts</h3><p>Any script or Apple Shortcut becomes a tile. URLs it prints land on your clipboard.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap split">
+    <div>
+      <h2>A shelf for everything in between.</h2>
+      <p class="sub">Park files on the shelf and drag them out later, into Mail, Slack or any folder. With real thumbnails.</p>
+      <p class="sub">Turn on screenshot collection, and every new screenshot or screen recording appears in a small preview you can drag straight into a conversation.</p>
+    </div>
+    <img src="img/screenshot-toast.png" alt="Screenshot preview popup">
+  </div>
+</section>
+
+<section id="convert" class="alt">
+  <div class="wrap">
+    <h2>Convert almost anything.</h2>
+    <p class="sub">Drop files on <b>Convert</b>, and a menu shows the formats that fit. Your original is always kept.</p>
+    <table>
+      <tr><th>From</th><th>To</th></tr>
+      <tr><td>Images</td><td>JPEG · PNG · HEIC · TIFF · WebP · PDF (many images into one)</td></tr>
+      <tr><td>PDF</td><td>PNG or JPEG per page · text · merge several PDFs</td></tr>
+      <tr><td>Video</td><td>MP4 · 720p · compressed MP4 · HEVC · WebM · MKV · GIF · audio only</td></tr>
+      <tr><td>Audio</td><td>MP3 · M4A · FLAC · WAV · OGG · Opus · AIFF</td></tr>
+      <tr><td>Documents</td><td>DOCX · RTF · TXT · HTML · ODT <span class="tag">Mac</span></td></tr>
+    </table>
+    <p class="note">Video, audio and WebP need the free <a href="https://ffmpeg.org">ffmpeg</a> (<code>brew install ffmpeg</code>). Everything runs locally.</p>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install in a minute.</h2>
+    <p class="sub">No account, no setup wizard.</p>
+    <div class="install">
+      <div class="card">
+        <h3>🍎 macOS</h3>
+        <ol>
+          <li>Download <a href="https://github.com/corusm/ablage/releases/latest/download/Ablage-macOS.dmg"><b>Ablage-macOS.dmg</b></a> and open it.</li>
+          <li>Drag <b>Ablage</b> onto <b>Applications</b>.</li>
+          <li>Launch it. The icon appears in your menu bar.</li>
+        </ol>
+        <p class="hint"><b>“Ablage” Not Opened?</b> The app isn't notarized by Apple yet. Click <b>Done</b>, then go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>. You only need to do this once.</p>
+      </div>
+      <div class="card">
+        <h3>🐧 Linux</h3>
+        <ol>
+          <li>Download <a href="https://github.com/corusm/ablage/releases/latest/download/Ablage-Linux.tar.gz"><b>Ablage-Linux.tar.gz</b></a> and extract it.</li>
+          <li>Install the dependencies (Debian / Ubuntu):</li>
+        </ol>
+        <pre>sudo apt install python3-gi gir1.2-gtk-3.0 \
+  gir1.2-ayatanaappindicator3-0.1 python3-pil ffmpeg</pre>
+        <ol start="3">
+          <li>Run <code>./install.sh --autostart</code>. No sudo needed.</li>
+        </ol>
+        <p class="hint">Fedora, Arch and GNOME tips are in the <a href="https://github.com/corusm/ablage/blob/main/linux/README.md">Linux README</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <h2>Private by design.</h2>
+    <p class="sub" style="margin-bottom:0">Ablage makes no network connections. No tracking, no cloud, no telemetry. Every action runs on your computer.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Ablage · <a href="https://github.com/corusm/ablage/blob/main/LICENSE">MIT License</a> · made with ❤️ &amp; Claude</span>
+    <span><a href="https://github.com/corusm/ablage">Source on GitHub</a> · <a href="https://github.com/corusm/ablage/releases">Releases</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

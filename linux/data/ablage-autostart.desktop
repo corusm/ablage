@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ablage
+Comment=Start Ablage in the background (tray icon)
+Comment[de]=Ablage im Hintergrund starten (Tray-Icon)
+Exec=ablage --background
+Icon=ablage
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
