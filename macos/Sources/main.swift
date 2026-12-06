@@ -174,9 +174,17 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(tileOrder, forKey: "tileOrder") }
     }
 
+    // MARK: Add-ons
+
+    /// PDF Workshop: off by default, turned on in + → Add-ons.
+    @Published var pdfWorkshop = UserDefaults.standard.bool(forKey: "addon.pdfWorkshop") {
+        didSet { UserDefaults.standard.set(pdfWorkshop, forKey: "addon.pdfWorkshop") }
+    }
+    var openWorkshop: ([URL]) -> Void = { _ in }
+
     /// Every tile id in display order: the saved order first, anything new at the end.
     var orderedTileIDs: [String] {
-        let all = Self.builtinTiles + targets.map { $0.id.uuidString }
+        let all = Self.builtinTiles + (pdfWorkshop ? ["pdfworkshop"] : []) + targets.map { $0.id.uuidString }
         let known = tileOrder.filter(all.contains)
         return known + all.filter { !known.contains($0) }
     }
@@ -289,6 +297,7 @@ final class AppModel: ObservableObject {
     }
 
     func addToShelf(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         for u in urls where !shelf.contains(u) { shelf.append(u) }
         status = "\(shelf.count) file(s) on the shelf"
     }
@@ -489,6 +498,8 @@ struct Tile: View {
     var onRemove: (() -> Void)? = nil
     /// Called with the id of the tile this one was dragged onto.
     var onReorder: (String) -> Void = { _ in }
+    /// Optional click action (most tiles only take drops).
+    var onTap: (() -> Void)? = nil
     @EnvironmentObject var router: DropRouter
     @State private var drag: CGSize = .zero
     @State private var dragging = false
@@ -538,6 +549,7 @@ struct Tile: View {
                     withAnimation(.spring(duration: 0.3)) { drag = .zero; dragging = false }
                 }
         )
+        .onTapGesture { onTap?() }
         .contextMenu { if let onRemove { Button("Remove", role: .destructive, action: onRemove) } }
         .help(title)
     }
@@ -601,6 +613,9 @@ struct PanelView: View {
                          onDrop: { u, _ in model.compressPDFs(u) }, onReorder: move)
         case "convert": Tile(id: id, title: "Convert", symbol: "arrow.triangle.2.circlepath", tint: .systemGreen,
                              onDrop: { u, _ in model.showConvertMenu(u) }, onReorder: move)
+        case "pdfworkshop": Tile(id: id, title: "PDF Workshop", symbol: "doc.on.doc.fill", tint: .systemIndigo,
+                                 onDrop: { u, _ in model.openWorkshop(u) }, onReorder: move,
+                                 onTap: { model.openWorkshop([]) })
         default:
             if let t = model.targets.first(where: { $0.id.uuidString == id }) {
                 Tile(id: id, title: t.name,
@@ -631,6 +646,9 @@ struct PanelView: View {
                     }
                     Divider()
                     Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
+                    Menu("Add-ons") {
+                        Toggle("PDF Workshop – arrange, rotate, split & merge pages", isOn: $model.pdfWorkshop)
+                    }
                     Divider()
                     Toggle("Open at Login", isOn: Binding(
                         get: { LoginItem.isEnabled },
@@ -822,6 +840,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.hidePanelForModal = { [weak self] in self?.hidePanel() }
         model.onNewScreenshot = { [weak self] url in self?.flashIcon(); self?.showToast(url) }
         model.updater.onMessage = { [weak self] msg in self?.model.status = msg }
+        model.openWorkshop = { [weak self] urls in
+            self?.hidePanel()
+            WorkshopController.shared.open(adding: urls)
+        }
+        WorkshopController.shared.onCreated = { [weak self] urls in self?.model.addToShelf(urls) }
         model.updater.onChange = { [weak self] in
             // The banner changes the panel's height – re-fit it if it's open.
             DispatchQueue.main.async { if self?.panel.isVisible == true { self?.showPanel() } }
@@ -860,6 +883,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showPanel()
             }
             model.updater.check()
+        }
+        // `--workshop [files…]` opens the PDF Workshop (for docs and testing).
+        if let i = args.firstIndex(of: "--workshop") {
+            let files = args[(i + 1)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { WorkshopController.shared.open(adding: files) }
         }
         if let i = args.firstIndex(of: "--show") {
             model.addToShelf(args[(i + 1)...].filter { !$0.hasPrefix("--") && FileManager.default.fileExists(atPath: $0) }

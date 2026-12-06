@@ -81,6 +81,18 @@ Drop files on **Convert**, and a menu shows the formats that fit:
 
 Everything runs locally. Nothing is uploaded, and your original file is always kept.
 
+### 🧰 PDF Workshop *(add-on, macOS)*
+
+Turn it on in **＋ → Add-ons**, and a **PDF Workshop** tile appears. Drop PDFs (or images) on it, or click it, and a big window opens with every page as a thumbnail (fullscreen with ⌃⌘F):
+
+- **Arrange** pages by dragging, also across documents; each document has its own colour
+- **Rotate** (⌘L / ⌘R) and **delete** (⌫) pages, with undo (⌘Z)
+- **Mix** documents page by page, e.g. front and back scans (optionally with the second one backwards)
+- **Split** into single pages, every n pages, or at the selected pages
+- **Save** as a new PDF (⌘S), **export** the selection (⌘E), or drag pages straight out into Finder or Mail
+
+Your originals are never changed, and every result also lands on the shelf. A Linux version is planned.
+
 ### ⬆️ Updates
 
 When a new version is out, a highlighted **Install & Restart** banner appears at the top of the panel (on Linux, also at the top of the tray menu). One click downloads the release, checks it, swaps it in and restarts Ablage. Turn on **Install Updates Automatically** in the **+** menu to skip the click; Ablage then updates while the panel is closed and the shelf is empty, so you never lose parked files. **Check for Updates…** checks right away.
@@ -213,6 +225,7 @@ python3 -m unittest discover -s tests   # tests for the file actions
 │   ├── Sources/Convert.swift   # Compress PDF & Convert (incl. ffmpeg)
 │   ├── Sources/Updater.swift   # update check & self-update
 │   ├── Sources/Settings.swift  # keyboard shortcut, open at login
+│   ├── Sources/Workshop.swift  # PDF Workshop add-on
 │   ├── assets/                 # app icon (Icon Composer), DMG background
 │   └── build.sh
 ├── linux/
