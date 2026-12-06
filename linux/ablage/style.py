@@ -191,6 +191,16 @@ CSS = b"""
 }
 .ablage-shelf-item label { font-size: 0.75em; }
 
+/* "update available" banner: tinted with the accent colour so it stands out */
+.ablage-update {
+  background-color: alpha(@ablage_accent, 0.14);
+  border: 1px solid alpha(@ablage_accent, 0.6);
+  border-radius: 12px;
+  padding: 10px;
+}
+.ablage-update .ablage-update-title { font-weight: bold; }
+.ablage-update .ablage-update-sub { font-size: 0.85em; }  /* failures use the theme's own .error colour */
+
 /* screenshot toast: plain popover-like surface */
 window.ablage-toast-window { background-color: transparent; }
 window.ablage-toast-window.solid { background-color: @theme_bg_color; }

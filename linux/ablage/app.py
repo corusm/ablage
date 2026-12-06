@@ -21,7 +21,7 @@ gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import core, style  # noqa: E402
+from . import __version__, core, style  # noqa: E402
 
 APP_ID = "de.local.Ablage"
 HERE = Path(__file__).resolve().parent
@@ -369,6 +369,11 @@ class AblageApp(Gtk.Application):
         self.shot_toggle_items: list[Gtk.CheckMenuItem] = []
         self.kdeconnect = core.kdeconnect_available()
         self.convert_tile: Tile | None = None
+        self.release: core.Release | None = None
+        self.update_phase = "idle"   # idle / checking / installing / failed
+        self.update_msg = ""
+        self.update_banner: Gtk.Box | None = None
+        self.auto_update_items: list[Gtk.CheckMenuItem] = []
 
     # -- Lifecycle ----------------------------------------------------------
 
@@ -401,6 +406,8 @@ class AblageApp(Gtk.Application):
         self.hold()  # keep running without an open window (tray app)
         self.setup_tray()
         self.update_screenshot_watch()
+        GLib.timeout_add_seconds(5, lambda: (self.check_updates(), False)[1])
+        GLib.timeout_add_seconds(6 * 3600, lambda: (self.check_updates(), True)[1])
 
     def do_command_line(self, cmdline: Gio.ApplicationCommandLine):
         args = cmdline.get_arguments()[1:]
@@ -413,6 +420,8 @@ class AblageApp(Gtk.Application):
                 mode = "background"
             elif a in ("--quit", "-q"):
                 mode = "quit"
+            elif a == "--install-update":  # check and install right away (for testing)
+                mode = "install-update"
             elif a.startswith("-"):
                 # printerr_literal only exists since GLib 2.80 – otherwise report locally.
                 msg = f"Ablage: unknown option {a} (see ablage --help)\n"
@@ -427,6 +436,10 @@ class AblageApp(Gtk.Application):
                     files.append(f.get_path())
         if mode == "quit":
             self.quit()
+            return 0
+        if mode == "install-update":
+            self.force_install = True
+            self.check_updates()
             return 0
         if files:
             self.add_to_shelf(files)
@@ -447,12 +460,20 @@ class AblageApp(Gtk.Application):
 
     def tray_menu(self) -> Gtk.Menu:
         menu = Gtk.Menu()
+        upd = Gtk.MenuItem(label="Update available …")
+        upd.connect("activate", lambda *_: self.install_update())
+        upd.set_no_show_all(True)
+        menu.append(upd)
+        self.tray_update_item = upd
         item = Gtk.MenuItem(label="Open Ablage")
         item.connect("activate", lambda *_: self.show_window())
         menu.append(item)
         self.tray_open_item = item
         menu.append(Gtk.SeparatorMenuItem())
         menu.append(self.make_screenshot_toggle())
+        menu.append(Gtk.SeparatorMenuItem())
+        for it in self.make_update_items():
+            menu.append(it)
         menu.append(Gtk.SeparatorMenuItem())
         q = Gtk.MenuItem(label="Quit Ablage")
         q.connect("activate", lambda *_: self.quit())
@@ -513,6 +534,182 @@ class AblageApp(Gtk.Application):
         if val:
             self.set_status(f"Watching {self.screenshot_dir}")
 
+    # -- Updates ------------------------------------------------------------
+
+    def make_update_items(self) -> list[Gtk.MenuItem]:
+        check = Gtk.MenuItem(label="Check for Updates …")
+        check.connect("activate", lambda *_: self.check_updates(manual=True))
+        auto = Gtk.CheckMenuItem(label="Install Updates Automatically")
+        auto.set_active(self.cfg.auto_update)
+        auto.connect("toggled", self.on_auto_update_toggled)
+        self.auto_update_items.append(auto)
+        return [check, auto]
+
+    def on_auto_update_toggled(self, item):
+        val = item.get_active()
+        if val == self.cfg.auto_update:
+            return
+        self.cfg.auto_update = val
+        for other in self.auto_update_items:
+            if other is not item and other.get_active() != val:
+                other.set_active(val)
+        self.save()
+        if val and self.release is not None:
+            self.install_update()
+
+    def installed_copy(self) -> bool:
+        """Only a copy installed by install.sh updates itself (not a source checkout)."""
+        data = os.environ.get("XDG_DATA_HOME") or os.path.join(Path.home(), ".local", "share")
+        return HERE.parent.resolve() == (Path(data) / "ablage").resolve()
+
+    def check_updates(self, manual: bool = False):
+        if self.update_phase in ("checking", "installing"):
+            return
+
+        def done(res):
+            self.update_phase = "idle"
+            if isinstance(res, Exception) or res is None:
+                if manual:
+                    self.set_status("Couldn't check for updates" + (f": {res}" if res else ""))
+            elif core.is_newer(res.version, __version__):
+                self.release = res
+                self.refresh_update_banner()
+                auto = self.cfg.auto_update and not manual and not self.window_visible() and not self.shelf
+                if auto or getattr(self, "force_install", False):
+                    self.install_update()
+            elif manual:
+                self.set_status(f"Ablage {__version__} is up to date")
+            self.refresh_update_banner()
+        self.update_phase = "checking"
+        run_in_thread(lambda: core.fetch_latest(__version__), done)
+
+    def install_update(self):
+        rel = self.release
+        if rel is None or self.update_phase == "installing":
+            return
+        if not self.installed_copy():
+            self.update_failed("Running from a source folder – update it with git pull")
+            return
+        import tempfile
+        tmp = Path(tempfile.mkdtemp(prefix="ablage-update-"))
+
+        def work():
+            tarball = core.download(rel.url, tmp / core.UPDATE_ASSET)
+            GLib.idle_add(lambda: (self.set_update_phase("installing", f"Installing {rel.version} …"), False)[1])
+            src = core.unpack_update(tarball, tmp, rel.version)
+            code, out = core.run_installer(src)
+            if code != 0:
+                raise RuntimeError(out.splitlines()[-1] if out else f"install.sh failed ({code})")
+            return True
+
+        def done(res):
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+            if isinstance(res, Exception):
+                self.update_failed(str(res))
+            else:
+                self.restart()
+        self.set_update_phase("installing", f"Downloading {rel.version} …")
+        run_in_thread(work, done)
+
+    def restart(self):
+        """Start the freshly installed version once this process has quit."""
+        import subprocess
+        launcher = Path.home() / ".local" / "bin" / "ablage"
+        subprocess.Popen(
+            ["sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2" --background',
+             "sh", str(os.getpid()), str(launcher)],
+            start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.quit()
+
+    def set_update_phase(self, phase: str, msg: str = ""):
+        self.update_phase, self.update_msg = phase, msg
+        self.refresh_update_banner()
+
+    def update_failed(self, msg: str):
+        self.set_update_phase("failed", msg)
+
+    def open_release_page(self):
+        url = self.release.page if self.release else core.RELEASES_PAGE
+        Gtk.show_uri_on_window(self.window, url, Gtk.get_current_event_time())
+
+    def build_update_banner(self) -> Gtk.Box:
+        box = Gtk.Box(spacing=10)
+        box.get_style_context().add_class("ablage-update")
+        icon = Gtk.Image.new_from_icon_name("software-update-available-symbolic", Gtk.IconSize.DND)
+        box.pack_start(icon, False, False, 0)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.update_title = Gtk.Label(xalign=0)
+        self.update_title.get_style_context().add_class("ablage-update-title")
+        self.update_sub = Gtk.Label(xalign=0)
+        self.update_sub.set_line_wrap(True)
+        self.update_sub.set_max_width_chars(40)
+        self.update_sub.get_style_context().add_class("ablage-update-sub")
+        texts.pack_start(self.update_title, False, False, 0)
+        texts.pack_start(self.update_sub, False, False, 0)
+        box.pack_start(texts, True, True, 0)
+        self.update_spinner = Gtk.Spinner()
+        box.pack_end(self.update_spinner, False, False, 0)
+        self.update_btn = Gtk.Button()
+        self.update_btn.connect("clicked", self.on_update_clicked)
+        self.update_btn.set_valign(Gtk.Align.CENTER)
+        box.pack_end(self.update_btn, False, False, 0)
+        notes = Gtk.LinkButton.new_with_label(core.RELEASES_PAGE, "What's new")
+        notes.connect("activate-link", lambda *_: (self.open_release_page(), True)[1])
+        notes.set_valign(Gtk.Align.CENTER)
+        self.update_notes = notes
+        box.pack_end(notes, False, False, 0)
+        box.set_no_show_all(True)
+        for w in (icon, texts, self.update_title, self.update_sub, self.update_btn, notes):
+            w.show()
+        self.update_banner = box
+        return box
+
+    def on_update_clicked(self, *_):
+        if self.update_phase == "failed":
+            self.open_release_page()
+        else:
+            self.install_update()
+
+    def refresh_update_banner(self):
+        rel = self.release
+        if getattr(self, "tray_update_item", None) is not None:
+            self.tray_update_item.set_visible(rel is not None)
+            if rel is not None:
+                self.tray_update_item.set_label(f"⬆ Install Ablage {rel.version} …")
+        if self.update_banner is None:
+            return
+        if rel is None:
+            self.update_banner.hide()
+            return
+        self.update_title.set_text(f"Ablage {rel.version} is available")
+        ctx = self.update_sub.get_style_context()
+        ctx.remove_class("error")
+        installing = self.update_phase == "installing"
+        if installing:
+            self.update_sub.set_text(self.update_msg)
+        elif self.update_phase == "failed":
+            self.update_sub.set_text(self.update_msg)
+            ctx.add_class("error")
+        else:
+            self.update_sub.set_text(f"You have {__version__}")
+        btn_ctx = self.update_btn.get_style_context()
+        if self.update_phase == "failed":
+            self.update_btn.set_label("Download")
+            btn_ctx.remove_class("suggested-action")
+        else:
+            self.update_btn.set_label("Install & Restart")
+            btn_ctx.add_class("suggested-action")
+        self.update_btn.set_visible(not installing)
+        self.update_notes.set_visible(not installing)
+        self.update_spinner.set_visible(installing)
+        if installing:
+            self.update_spinner.start()
+        else:
+            self.update_spinner.stop()
+        self.update_banner.show()
+
     # -- Window -------------------------------------------------------------
 
     def build_window(self):
@@ -544,6 +741,8 @@ class AblageApp(Gtk.Application):
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         outer.set_border_width(16)
+
+        outer.pack_start(self.build_update_banner(), False, False, 0)
 
         self.status_label = Gtk.Label(label=self.status_text, xalign=0)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
@@ -615,6 +814,9 @@ class AblageApp(Gtk.Application):
         item.connect("activate", lambda *_: self.choose_screenshot_dir())
         menu.append(item)
         menu.append(Gtk.SeparatorMenuItem())
+        for it in self.make_update_items():
+            menu.append(it)
+        menu.append(Gtk.SeparatorMenuItem())
         item = Gtk.MenuItem(label="Quit Ablage")
         item.connect("activate", lambda *_: self.quit())
         menu.append(item)
@@ -634,6 +836,7 @@ class AblageApp(Gtk.Application):
         self.cancel_close()
         self.window.show_all()
         self.clear_btn.set_visible(bool(self.shelf))
+        self.refresh_update_banner()
         self.window.present()
 
     def hide_window(self):

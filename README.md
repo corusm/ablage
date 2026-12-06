@@ -81,6 +81,10 @@ Drop files on **Convert**, and a menu shows the formats that fit:
 
 Everything runs locally. Nothing is uploaded, and your original file is always kept.
 
+### ⬆️ Updates
+
+When a new version is out, a highlighted **Install & Restart** banner appears at the top of the panel (on Linux, also at the top of the tray menu). One click downloads the release, checks it, swaps it in and restarts Ablage. Turn on **Install Updates Automatically** in the **+** menu to skip the click; Ablage then updates while the panel is closed and the shelf is empty, so you never lose parked files. **Check for Updates…** checks right away.
+
 ---
 
 ## 📦 Install
@@ -201,6 +205,7 @@ python3 -m unittest discover -s tests   # tests for the file actions
 ├── macos/
 │   ├── Sources/main.swift      # app, menu bar, panel, shelf, screenshots, hotkey
 │   ├── Sources/Convert.swift   # Compress PDF & Convert (incl. ffmpeg)
+│   ├── Sources/Updater.swift   # update check & self-update
 │   ├── assets/                 # app icon (Icon Composer), DMG background
 │   └── build.sh
 ├── linux/
@@ -214,7 +219,7 @@ python3 -m unittest discover -s tests   # tests for the file actions
 
 ## 🔒 Privacy
 
-Ablage makes **no network connections**: no tracking, no cloud, no telemetry. Every action runs locally. Uploads only happen if you set up a script for that yourself.
+No tracking, no cloud, no telemetry. Every action runs locally. The only network request Ablage makes on its own is the update check: a few times a day it asks GitHub for the latest release of this repo (no identifiers beyond the version number in the user agent). Uploads only happen if you set up a script for that yourself.
 
 ---
 

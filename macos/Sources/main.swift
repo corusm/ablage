@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
     var hidePanelForModal: () -> Void = {}
     var onNewScreenshot: (URL) -> Void = { _ in }
     @Published var availableShortcuts: [String] = []
+    let updater = Updater()
     @Published var screenshotsToShelf: Bool = UserDefaults.standard.bool(forKey: "screenshotsToShelf") {
         didSet { UserDefaults.standard.set(screenshotsToShelf, forKey: "screenshotsToShelf"); updateScreenshotWatch() }
     }
@@ -521,11 +522,18 @@ struct PanelView: View {
                     Divider()
                     Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
                     Divider()
+                    Button("Check for Updates…") { model.updater.check(manual: true) }
+                    Toggle("Install Updates Automatically", isOn: Binding(
+                        get: { model.updater.autoInstall },
+                        set: { model.updater.autoInstall = $0; model.objectWillChange.send() }))
+                    Divider()
                     Button("Quit Ablage") { NSApp.terminate(nil) }
                 } label: { Image(systemName: "plus").font(.system(size: 13, weight: .semibold)) }
                 .accessibilityLabel("Add or configure")
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             }
+
+            UpdateBanner(updater: model.updater)
 
             Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 
@@ -697,6 +705,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.closePanel = { [weak self] in self?.hidePanel() }
         model.hidePanelForModal = { [weak self] in self?.hidePanel() }
         model.onNewScreenshot = { [weak self] url in self?.flashIcon(); self?.showToast(url) }
+        model.updater.onMessage = { [weak self] msg in self?.model.status = msg }
+        model.updater.onChange = { [weak self] in
+            // The banner changes the panel's height – re-fit it if it's open.
+            DispatchQueue.main.async { if self?.panel.isVisible == true { self?.showPanel() } }
+        }
+        model.updater.canAutoInstall = { [weak self] in
+            guard let self else { return false }
+            return !self.panel.isVisible && self.model.shelf.isEmpty
+        }
+        model.updater.start()
 
         // For docs/screenshots: `Ablage --show [files…]` opens the panel with files on the shelf,
         // `Ablage --toast file` shows the screenshot preview, `--dark` forces Dark Mode,
@@ -717,6 +735,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 w.orderFrontRegardless()
                 self.backdrop = w
             }
+        }
+        // `--install-update` checks and installs right away (for testing the updater).
+        if args.contains("--install-update") {
+            model.updater.onChange = { [weak self] in
+                guard let self else { return }
+                if case .idle = self.model.updater.phase { self.model.updater.install() }
+                self.showPanel()
+            }
+            model.updater.check()
         }
         if let i = args.firstIndex(of: "--show") {
             model.addToShelf(args[(i + 1)...].map { URL(fileURLWithPath: $0) })

@@ -48,6 +48,7 @@ class Config:
     targets: list[Target] = field(default_factory=list)
     screenshots_to_shelf: bool = False
     screenshot_dir: Optional[str] = None  # None = detect automatically
+    auto_update: bool = False  # install new releases without asking
 
 
 def config_path() -> Path:
@@ -84,6 +85,7 @@ def load_config(path: Path, default_dirs: Iterable[str] = ()) -> Config:
         targets=targets,
         screenshots_to_shelf=bool(raw.get("screenshots_to_shelf", False)),
         screenshot_dir=raw.get("screenshot_dir") or None,
+        auto_update=bool(raw.get("auto_update", False)),
     )
 
 
@@ -94,6 +96,7 @@ def save_config(cfg: Config, path: Path) -> None:
         "targets": [asdict(t) for t in cfg.targets],
         "screenshots_to_shelf": cfg.screenshots_to_shelf,
         "screenshot_dir": cfg.screenshot_dir,
+        "auto_update": cfg.auto_update,
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -629,3 +632,93 @@ def looks_like_screenshot(directory: str, filename: str) -> bool:
 
 def is_image(path: str | Path) -> bool:
     return Path(path).suffix.lower() in IMAGE_EXTS
+
+
+# ---------------------------------------------------------------------------
+# Updates (GitHub releases)
+# ---------------------------------------------------------------------------
+
+UPDATE_REPO = "corusm/ablage"
+UPDATE_ASSET = "Ablage-Linux.tar.gz"
+LATEST_URL = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
+
+
+@dataclass
+class Release:
+    version: str
+    url: str   # download URL of the Linux tarball
+    page: str  # release notes
+
+
+def parse_release(data: dict) -> Optional[Release]:
+    """Pick version and Linux tarball out of a GitHub "latest release" response."""
+    try:
+        tag = str(data["tag_name"])
+        page = str(data.get("html_url") or RELEASES_PAGE)
+        url = next(a["browser_download_url"] for a in data.get("assets", [])
+                   if a.get("name") == UPDATE_ASSET)
+    except (KeyError, TypeError, StopIteration):
+        return None
+    if not str(url).startswith("https://"):
+        return None
+    return Release(version=tag[1:] if tag.startswith("v") else tag, url=str(url), page=page)
+
+
+def _version_tuple(v: str) -> tuple[int, ...]:
+    return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
+
+
+def is_newer(a: str, b: str) -> bool:
+    """Is version ``a`` newer than ``b``? ("1.10.0" > "1.9.3")"""
+    ta, tb = _version_tuple(a), _version_tuple(b)
+    n = max(len(ta), len(tb))
+    return ta + (0,) * (n - len(ta)) > tb + (0,) * (n - len(tb))
+
+
+def fetch_latest(current: str, timeout: float = 20) -> Optional[Release]:
+    import urllib.request
+    req = urllib.request.Request(LATEST_URL, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": f"Ablage/{current}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return parse_release(json.loads(r.read().decode("utf-8")))
+
+
+def download(url: str, dest: Path, timeout: float = 60) -> Path:
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "Ablage"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+    return dest
+
+
+def unpack_update(tarball: Path, into: Path, expected_version: str) -> Path:
+    """Extract the release tarball safely and check it is Ablage ``expected_version``.
+
+    Returns the folder containing install.sh. Raises ValueError otherwise.
+    """
+    import tarfile
+    into = Path(into).resolve()
+    with tarfile.open(tarball, "r:gz") as tf:
+        for m in tf.getmembers():
+            target = (into / m.name).resolve()
+            if not (m.isfile() or m.isdir()) or (into not in target.parents and target != into):
+                raise ValueError(f"Unexpected entry in update: {m.name}")
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(into, filter="data")
+        else:  # pragma: no cover – Python without extraction filters
+            tf.extractall(into)
+    src = into / "Ablage-Linux"
+    init = src / "ablage" / "__init__.py"
+    if not (src / "install.sh").is_file() or not init.is_file():
+        raise ValueError("The download isn't an Ablage release")
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', init.read_text(encoding="utf-8"))
+    if not m or m.group(1) != expected_version:
+        raise ValueError("The download isn't the expected Ablage version")
+    return src
+
+
+def run_installer(src: Path) -> tuple[int, str]:
+    p = subprocess.run(["sh", str(Path(src) / "install.sh")], cwd=src,
+                       capture_output=True, text=True, timeout=120)
+    return p.returncode, (p.stdout + p.stderr).strip()

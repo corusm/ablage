@@ -508,3 +508,73 @@ class ImageConvertTests(TmpCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateTests(TmpCase):
+    def test_is_newer(self):
+        self.assertTrue(core.is_newer("1.3.0", "1.2.2"))
+        self.assertTrue(core.is_newer("1.10.0", "1.9.3"))
+        self.assertTrue(core.is_newer("1.2.2.1", "1.2.2"))
+        self.assertFalse(core.is_newer("1.2.2", "1.2.2"))
+        self.assertFalse(core.is_newer("1.2", "1.2.0"))
+        self.assertFalse(core.is_newer("1.2.1", "1.2.2"))
+
+    def test_parse_release(self):
+        data = {"tag_name": "v1.3.0", "html_url": "https://github.com/x/y/releases/tag/v1.3.0",
+                "assets": [{"name": "Ablage-macOS.zip", "browser_download_url": "https://a/mac.zip"},
+                           {"name": "Ablage-Linux.tar.gz", "browser_download_url": "https://a/linux.tgz"}]}
+        r = core.parse_release(data)
+        self.assertEqual((r.version, r.url), ("1.3.0", "https://a/linux.tgz"))
+        self.assertIsNone(core.parse_release({"tag_name": "v1", "assets": []}))
+        data["assets"][1]["browser_download_url"] = "http://a/linux.tgz"
+        self.assertIsNone(core.parse_release(data))
+
+    def _tarball(self, version="1.3.0", extra=None):
+        import tarfile
+        src = self.tmp / "src" / "Ablage-Linux"
+        (src / "ablage").mkdir(parents=True)
+        (src / "install.sh").write_text("#!/bin/sh\n")
+        (src / "ablage" / "__init__.py").write_text(f'__version__ = "{version}"\n')
+        out = self.tmp / "u.tar.gz"
+        with tarfile.open(out, "w:gz") as tf:
+            tf.add(src, arcname="Ablage-Linux")
+            if extra:
+                extra(tf)
+        return out
+
+    def test_unpack_ok(self):
+        dest = self.tmp / "x"; dest.mkdir()
+        src = core.unpack_update(self._tarball(), dest, "1.3.0")
+        self.assertTrue((src / "install.sh").is_file())
+
+    def test_unpack_wrong_version(self):
+        dest = self.tmp / "x"; dest.mkdir()
+        with self.assertRaises(ValueError):
+            core.unpack_update(self._tarball("1.2.0"), dest, "1.3.0")
+
+    def test_unpack_rejects_path_escape(self):
+        import io
+        import tarfile
+
+        def evil(tf):
+            info = tarfile.TarInfo("../evil.txt"); info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+        dest = self.tmp / "x"; dest.mkdir()
+        with self.assertRaises(ValueError):
+            core.unpack_update(self._tarball(extra=evil), dest, "1.3.0")
+        self.assertFalse((self.tmp / "evil.txt").exists())
+
+    def test_unpack_rejects_symlink(self):
+        import tarfile
+
+        def link(tf):
+            info = tarfile.TarInfo("Ablage-Linux/link"); info.type = tarfile.SYMTYPE; info.linkname = "/etc"
+            tf.addfile(info)
+        dest = self.tmp / "x"; dest.mkdir()
+        with self.assertRaises(ValueError):
+            core.unpack_update(self._tarball(extra=link), dest, "1.3.0")
+
+    def test_config_keeps_auto_update(self):
+        cfg = core.Config(auto_update=True)
+        core.save_config(cfg, self.tmp / "c.json")
+        self.assertTrue(core.load_config(self.tmp / "c.json").auto_update)
