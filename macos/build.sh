@@ -4,7 +4,7 @@
 #   ./build.sh --release  -> also build/Ablage-macOS.zip and build/Ablage-macOS.dmg
 set -e
 cd "$(dirname "$0")"
-VERSION="${VERSION:-1.2.2}"
+VERSION="${VERSION:-1.3.0}"
 APP=build/Ablage.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/obj
 for arch in arm64 x86_64; do
