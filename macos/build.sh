@@ -38,16 +38,19 @@ PLIST
 codesign --force --sign - "$APP"
 echo "Built: $APP ($(lipo -archs "$APP/Contents/MacOS/Ablage"))"
 # Disk image with a styled window: app on the left, Applications on the right.
+# Finder stores the path of the writable image in the DMG's .DS_Store (alias of the
+# background picture), so build it in a neutral folder – never under the home folder.
 make_dmg() {
-  rm -rf build/dmg build/Ablage-rw.dmg build/Ablage-macOS.dmg
-  mkdir -p build/dmg/.background
-  cp -R "$APP" build/dmg/
-  ln -s /Applications build/dmg/Applications
-  cp assets/dmg-background.tiff build/dmg/.background/background.tiff
+  local stage=/tmp/ablage-dmg
+  rm -rf "$stage" build/Ablage-macOS.dmg
+  mkdir -p "$stage/src/.background"
+  cp -R "$APP" "$stage/src/"
+  ln -s /Applications "$stage/src/Applications"
+  cp assets/dmg-background.tiff "$stage/src/.background/background.tiff"
   hdiutil detach "/Volumes/Ablage" -quiet 2>/dev/null || true
-  hdiutil create -volname Ablage -srcfolder build/dmg -fs HFS+ -format UDRW -quiet build/Ablage-rw.dmg
+  hdiutil create -volname Ablage -srcfolder "$stage/src" -fs HFS+ -format UDRW -quiet "$stage/Ablage-rw.dmg"
   local mnt
-  mnt=$(hdiutil attach build/Ablage-rw.dmg -readwrite -noverify -noautoopen | grep -o '/Volumes/.*$' | tail -1 | sed 's/[[:space:]]*$//')
+  mnt=$(hdiutil attach "$stage/Ablage-rw.dmg" -readwrite -noverify -noautoopen | grep -o '/Volumes/.*$' | tail -1 | sed 's/[[:space:]]*$//')
   osascript <<APPLESCRIPT
 tell application "Finder"
   tell disk "Ablage"
@@ -72,11 +75,14 @@ APPLESCRIPT
   # Finder writes the layout (.DS_Store) asynchronously – wait for it before ejecting.
   for i in {1..20}; do [[ -f "$mnt/.DS_Store" ]] && break; sleep 0.5; done
   [[ -f "$mnt/.DS_Store" ]] || echo "warning: Finder did not save the DMG layout (allow Terminal to control Finder?)"
+  if strings -a "$mnt/.DS_Store" 2>/dev/null | grep -qiE "Users|$USER|$HOME"; then
+    hdiutil detach "$mnt" -quiet; echo "error: the DMG layout contains a home path – not publishing that"; exit 1
+  fi
   sleep 1
   sync
   hdiutil detach "$mnt" -quiet
-  hdiutil convert build/Ablage-rw.dmg -format UDZO -imagekey zlib-level=9 -quiet -o build/Ablage-macOS.dmg
-  rm -rf build/dmg build/Ablage-rw.dmg
+  hdiutil convert "$stage/Ablage-rw.dmg" -format UDZO -imagekey zlib-level=9 -quiet -o build/Ablage-macOS.dmg
+  rm -rf "$stage"
   echo "Release: build/Ablage-macOS.dmg"
 }
 
