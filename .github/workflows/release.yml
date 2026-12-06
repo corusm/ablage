@@ -1,0 +1,41 @@
+name: Release
+
+# Pushing a tag like v1.4.0 builds every download, checks it for private data and
+# creates a *draft* release. Add the release notes on GitHub, then publish it –
+# only published releases reach the in-app updater.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the app versions
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          grep -q "__version__ = \"$V\"" linux/ablage/__init__.py || { echo "linux/ablage/__init__.py isn't $V"; exit 1; }
+          grep -q "VERSION:-$V}" macos/build.sh || { echo "macos/build.sh isn't $V"; exit 1; }
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+      - name: Build macOS app, zip and DMG
+        env:
+          REQUIRE_DMG_LAYOUT: "1"
+        run: macos/build.sh --release
+      - name: Collect the downloads
+        run: |
+          mkdir out
+          cp macos/build/Ablage-macOS.dmg macos/build/Ablage-macOS.zip out/
+          cp assets/logo.png out/Ablage-Logo.png
+          scripts/package-linux.sh out
+      - name: Check for private data
+        run: scripts/check-release.sh out
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag \
+            --title "Ablage $VERSION" --notes "Release notes follow."

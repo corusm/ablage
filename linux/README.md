@@ -35,9 +35,12 @@ Results are saved next to the original, and existing files are never overwritten
   - It picks the folder automatically, in this order: `~/Pictures/Screenshots` (GNOME, newer KDE), `~/Pictures/Bildschirmfotos`, `~/Pictures`. In `~/Pictures`, only files that look like screenshots count.
   - You can set the folder yourself with "Choose Screenshot Folder …".
   - Each new screenshot goes on the shelf, and a small preview pops up for 5 seconds. You can drag the screenshot straight out of the preview. The preview stays open while the pointer is over it.
+- **Shelf:** kept between restarts (in `~/.local/state/ablage/shelf.json`).
 - **Closing the window:** press Esc or click ×. After a successful action, the window closes by itself after about a second.
 
-> On Linux, tray icons usually can't accept drops. So first open the window, with your keyboard shortcut, the tray menu or a middle click on the icon, then drop files on the tiles.
+> On Linux, tray icons can't accept drops. On **X11**, Ablage opens its window as soon as you drag a file onto the right half of the panel bar that holds the tray (the top bar on GNOME/Ubuntu, the bottom panel on KDE, Cinnamon or Xfce); keep dragging and drop on a tile. On **Wayland** apps can't see the pointer outside their own windows, so open the window first with your keyboard shortcut, the tray menu or a middle click on the icon.
+>
+> If it doesn't open, start Ablage with `ABLAGE_DEBUG=1 ablage` in a terminal: it prints when it sees a drag and when the drag reaches the bar.
 
 ## Installation
 
@@ -133,7 +136,7 @@ The ffmpeg tests use a stand-in script, so you don't need ffmpeg installed to ru
 
 ## Differences from the macOS version
 
-- You drop files on the window, not on the tray icon.
+- You drop files on the window, not on the tray icon. On X11, dragging onto the panel bar opens the window.
 - "Send to" with KDE Connect replaces AirDrop.
 - Linux has no Shortcuts app, so scripts take that role.
 - To copy instead of move, hold Ctrl/Alt instead of ⌥. On Wayland the key doesn't always reach the app, depending on the compositor. In that case the files are moved. To copy, use a script or "Open With".

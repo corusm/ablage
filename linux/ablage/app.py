@@ -2,7 +2,8 @@
 
 On Linux, tray icons usually can't accept drops. So the tray icon (or
 ``ablage --toggle`` bound to a keyboard shortcut) opens a floating window whose
-tiles you drop files on.
+tiles you drop files on. On X11, dragging a file onto the panel bar next to the
+tray icon opens that window too (see ``DragOpener``).
 """
 
 from __future__ import annotations
@@ -398,6 +399,7 @@ class AblageApp(Gtk.Application):
         self.cfg_path = core.config_path()
         self.cfg: core.Config | None = None
         self.shelf: list[str] = []
+        self.saved_shelf: list[str] = []
         self.window: Gtk.Window | None = None
         self.toast: Gtk.Window | None = None
         self.toast_timer = 0
@@ -437,6 +439,8 @@ class AblageApp(Gtk.Application):
             GLib.UserDirectory.DIRECTORY_DOCUMENTS,
             GLib.UserDirectory.DIRECTORY_DOWNLOAD)]
         self.cfg = core.load_config(self.cfg_path, [d for d in defaults if d])
+        self.shelf = core.load_shelf(core.shelf_path())  # the shelf survives restarts and updates
+        self.saved_shelf = list(self.shelf)
         self.cfg.targets = [t for t in self.cfg.targets if t.kind != "app" or app_info_for(t)]
 
         for name, cb in (("show", lambda *_: self.show_window()),
@@ -449,6 +453,7 @@ class AblageApp(Gtk.Application):
         self.hold()  # keep running without an open window (tray app)
         self.setup_tray()
         self.update_screenshot_watch()
+        self.drag_opener = DragOpener(self.show_window_near) if DragOpener.supported() else None
         GLib.timeout_add_seconds(5, lambda: (self.check_updates(), False)[1])
         GLib.timeout_add_seconds(6 * 3600, lambda: (self.check_updates(), True)[1])
 
@@ -619,7 +624,7 @@ class AblageApp(Gtk.Application):
             elif core.is_newer(res.version, __version__):
                 self.release = res
                 self.refresh_update_banner()
-                auto = self.cfg.auto_update and not manual and not self.window_visible() and not self.shelf
+                auto = self.cfg.auto_update and not manual and not self.window_visible()
                 if auto or getattr(self, "force_install", False):
                     self.install_update()
             elif manual:
@@ -837,6 +842,7 @@ class AblageApp(Gtk.Application):
             lab.get_style_context().add_class("ablage-hint")
             lab.get_style_context().add_class("dim-label")
         hint.set_tooltip_text(
+            "On X11, dragging a file onto the top bar near the tray icon opens Ablage · "
             "Bind ablage --toggle to a shortcut (e.g. Ctrl+Alt+D) · Hold Ctrl/Alt when dropping on a "
             "folder to copy instead of move · Drag a tile onto another to sort · Right-click a tile to remove it")
         foot.pack_start(version, False, False, 0)
@@ -885,7 +891,27 @@ class AblageApp(Gtk.Application):
         self.window.show_all()
         self.clear_btn.set_visible(bool(self.shelf))
         self.refresh_update_banner()
-        self.window.present()
+        gdk_win = self.window.get_window()
+        if gdk_win is not None and type(gdk_win).__name__ == "X11Window":
+            gi.require_version("GdkX11", "3.0")
+            from gi.repository import GdkX11
+            self.window.present_with_time(GdkX11.x11_get_server_time(gdk_win))
+        else:
+            self.window.present()
+
+    def show_window_near(self, zone: core.Rect, at_top: bool):
+        """Open the window next to the panel bar a file is being dragged onto."""
+        if self.window is None:
+            self.build_window()
+        self.window.get_child().show_all()  # so the size below is the real one
+        self.clear_btn.set_visible(bool(self.shelf))
+        _min, nat = self.window.get_preferred_size()
+        x = zone[0] + zone[2] - nat.width - 8
+        y = zone[1] + zone[3] + 8 if at_top else zone[1] - nat.height - 8
+        self.window.move(x, y)
+        self.show_window()
+        self.window.move(x, y)  # some window managers place it again when mapping
+        debug("panel shown at", x, y, "visible", self.window.get_visible())
 
     def hide_window(self):
         self.cancel_close()
@@ -1177,9 +1203,15 @@ class AblageApp(Gtk.Application):
         self.rebuild_shelf()
 
     def rebuild_shelf(self):
+        self.shelf = [s for s in self.shelf if os.path.lexists(s)]
+        if self.shelf != self.saved_shelf:
+            try:
+                core.save_shelf(self.shelf, core.shelf_path())
+                self.saved_shelf = list(self.shelf)
+            except OSError as e:
+                self.set_status(f"Shelf not saved: {e}")
         if self.window is None:
             return
-        self.shelf = [s for s in self.shelf if os.path.lexists(s)]
         for c in self.shelf_box.get_children():
             self.shelf_box.remove(c)
         if not self.shelf:
@@ -1335,6 +1367,114 @@ class AblageApp(Gtk.Application):
         if self.toast is not None:
             self.toast.destroy()
             self.toast = None
+
+
+def debug(*args):
+    if os.environ.get("ABLAGE_DEBUG"):
+        print("[ablage]", *args, file=sys.stderr, flush=True)
+
+
+class _XdndWatch:
+    """X11: notices the moment any app starts a drag and drop.
+
+    Every XDND drag starts with the source taking ownership of the
+    ``XdndSelection``; XFixes reports each of these ownership changes.
+    """
+
+    def __init__(self):
+        import ctypes
+        import ctypes.util
+        x11 = ctypes.util.find_library("X11")
+        xfixes = ctypes.util.find_library("Xfixes")
+        if not x11 or not xfixes:
+            raise OSError("libX11/libXfixes not found")
+        self.x = x = ctypes.CDLL(x11)
+        xf = ctypes.CDLL(xfixes)
+        vp, ul = ctypes.c_void_p, ctypes.c_ulong
+        x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = vp, [ctypes.c_char_p]
+        x.XInternAtom.restype, x.XInternAtom.argtypes = ul, [vp, ctypes.c_char_p, ctypes.c_int]
+        x.XDefaultRootWindow.restype, x.XDefaultRootWindow.argtypes = ul, [vp]
+        x.XPending.restype, x.XPending.argtypes = ctypes.c_int, [vp]
+        x.XNextEvent.argtypes = [vp, vp]
+        x.XFlush.argtypes = [vp]
+        xf.XFixesQueryExtension.argtypes = [vp, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        xf.XFixesSelectSelectionInput.argtypes = [vp, ul, ul, ul]
+        self.dpy = x.XOpenDisplay(None)
+        if not self.dpy:
+            raise OSError("cannot open X display")
+        ev, err = ctypes.c_int(), ctypes.c_int()
+        if not xf.XFixesQueryExtension(self.dpy, ctypes.byref(ev), ctypes.byref(err)):
+            raise OSError("XFixes missing")
+        self.notify_type = ev.value  # XFixesSelectionNotify = event base + 0
+        atom = x.XInternAtom(self.dpy, b"XdndSelection", 0)
+        xf.XFixesSelectSelectionInput(self.dpy, x.XDefaultRootWindow(self.dpy), atom, 1)  # SetSelectionOwner
+        x.XFlush(self.dpy)
+        self.buf = ctypes.create_string_buffer(256)  # bigger than any XEvent
+        self.ctypes = ctypes
+
+    def drag_started(self) -> bool:
+        """Did a drag start since the last call?"""
+        started = False
+        while self.x.XPending(self.dpy) > 0:
+            self.x.XNextEvent(self.dpy, self.buf)
+            if self.ctypes.c_int.from_buffer(self.buf).value == self.notify_type:
+                started = True
+        return started
+
+
+class DragOpener:
+    """X11: open the panel when a file is dragged onto the panel bar holding the tray.
+
+    Tray icons on Linux can't take drops. So while a drag is in progress, reaching
+    the right half of the panel bar (where the tray icon lives) opens the panel,
+    like dragging onto the menu bar icon on macOS. Wayland doesn't let apps see
+    the pointer outside their windows, so there it's the shortcut or a click.
+    """
+
+    def __init__(self, on_enter):
+        self.on_enter = on_enter
+        self.watch = _XdndWatch()
+        self.held_since = 0
+        self.drag_at = 0
+        self.fired = False
+        GLib.timeout_add(80, self.poll)
+
+    @staticmethod
+    def supported() -> bool:
+        if type(Gdk.Display.get_default()).__name__ != "X11Display":
+            return False
+        try:
+            _XdndWatch()
+        except OSError as e:
+            debug("drag opener off:", e)
+            return False
+        return True
+
+    def poll(self) -> bool:
+        now = GLib.get_monotonic_time()
+        if self.watch.drag_started():
+            self.drag_at = now
+            debug("drag started")
+        display = Gdk.Display.get_default()
+        _, x, y, mask = Gdk.get_default_root_window().get_device_position(
+            display.get_default_seat().get_pointer())
+        if not mask & Gdk.ModifierType.BUTTON1_MASK:
+            self.held_since = 0
+            return True
+        if not self.held_since:
+            self.held_since, self.fired = now, False
+        # Only drags that started while this button press is held (not text selection,
+        # moving windows …). The selection is taken a moment after the press.
+        if self.fired or self.drag_at < self.held_since - 300_000:
+            return True
+        mon = display.get_monitor_at_point(x, y)
+        g, w = mon.get_geometry(), mon.get_workarea()
+        zone = core.tray_zone((g.x, g.y, g.width, g.height), (w.x, w.y, w.width, w.height))
+        if core.in_rect(zone, x, y):
+            debug("drag reached the panel bar at", x, y)
+            self.fired = True
+            self.on_enter(zone, zone[1] == g.y)
+        return True
 
 
 class _quiet_deprecation:

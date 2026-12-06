@@ -57,6 +57,30 @@ def config_path() -> Path:
     return Path(base) / "ablage" / "config.json"
 
 
+def shelf_path() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(Path.home(), ".local", "state")
+    return Path(base) / "ablage" / "shelf.json"
+
+
+def load_shelf(path: Path) -> list[str]:
+    """Files parked on the shelf last time – only those that still exist."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [p for p in raw if isinstance(p, str) and os.path.lexists(p)]
+
+
+def save_shelf(paths: list[str], path: Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(list(paths), indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def default_targets(dirs: Iterable[str]) -> list[Target]:
     return [Target("folder", d) for d in dirs if os.path.isdir(d)]
 
@@ -740,3 +764,32 @@ def run_installer(src: Path) -> tuple[int, str]:
     p = subprocess.run(["sh", str(Path(src) / "install.sh")], cwd=src,
                        capture_output=True, text=True, timeout=120)
     return p.returncode, (p.stdout + p.stderr).strip()
+
+
+# ---------------------------------------------------------------------------
+# Opening the panel when a file is dragged to the tray (X11)
+# ---------------------------------------------------------------------------
+
+Rect = tuple[int, int, int, int]  # x, y, width, height
+
+
+def tray_zone(monitor: Rect, workarea: Rect) -> Optional[Rect]:
+    """The right half of the panel bar holding the tray, or None without a bar.
+
+    The bar is the strip of the monitor that the work area leaves out at the top
+    (GNOME, Ubuntu) or at the bottom (KDE, Cinnamon, Xfce …).
+    """
+    mx, my, mw, mh = monitor
+    wx, wy, ww, wh = workarea
+    half = mx + mw // 2
+    top = wy - my
+    bottom = (my + mh) - (wy + wh)
+    if top >= bottom and top > 0:
+        return (half, my, mx + mw - half, top)
+    if bottom > 0:
+        return (half, wy + wh, mx + mw - half, bottom)
+    return None
+
+
+def in_rect(r: Optional[Rect], x: int, y: int) -> bool:
+    return r is not None and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]

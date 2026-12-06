@@ -594,3 +594,34 @@ class TileOrderTests(TmpCase):
     def test_config_keeps_order(self):
         core.save_config(core.Config(tile_order=["zip", "convert"]), self.tmp / "c.json")
         self.assertEqual(core.load_config(self.tmp / "c.json").tile_order, ["zip", "convert"])
+
+
+class ShelfStoreTests(TmpCase):
+    def test_round_trip_drops_missing_files(self):
+        a = self.touch("a.txt")
+        store = self.tmp / "state" / "shelf.json"
+        core.save_shelf([str(a), str(self.tmp / "gone.txt")], store)
+        self.assertEqual(core.load_shelf(store), [str(a)])
+
+    def test_broken_or_missing_file(self):
+        self.assertEqual(core.load_shelf(self.tmp / "nope.json"), [])
+        bad = self.touch("bad.json", "{not json")
+        self.assertEqual(core.load_shelf(bad), [])
+        self.assertEqual(core.load_shelf(self.touch("obj.json", '{"a": 1}')), [])
+
+
+class TrayZoneTests(unittest.TestCase):
+    def test_top_bar(self):
+        z = core.tray_zone((0, 0, 2560, 1440), (66, 32, 2494, 1408))  # GNOME: top bar, dock left
+        self.assertEqual(z, (1280, 0, 1280, 32))
+        self.assertTrue(core.in_rect(z, 1939, 20))      # where the tray icon was in testing
+        self.assertFalse(core.in_rect(z, 600, 20))      # left half: Activities / hot corner
+        self.assertFalse(core.in_rect(z, 1939, 40))     # below the bar
+
+    def test_bottom_bar_and_second_monitor(self):
+        z = core.tray_zone((1920, 0, 1920, 1080), (1920, 0, 1920, 1036))
+        self.assertEqual(z, (2880, 1036, 960, 44))
+
+    def test_no_bar(self):
+        self.assertIsNone(core.tray_zone((0, 0, 800, 600), (0, 0, 800, 600)))
+        self.assertFalse(core.in_rect(None, 1, 1))

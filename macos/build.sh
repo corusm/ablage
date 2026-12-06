@@ -74,7 +74,10 @@ end tell
 APPLESCRIPT
   # Finder writes the layout (.DS_Store) asynchronously – wait for it before ejecting.
   for i in {1..20}; do [[ -f "$mnt/.DS_Store" ]] && break; sleep 0.5; done
-  [[ -f "$mnt/.DS_Store" ]] || echo "warning: Finder did not save the DMG layout (allow Terminal to control Finder?)"
+  if [[ ! -f "$mnt/.DS_Store" ]]; then
+    echo "warning: Finder did not save the DMG layout (allow Terminal to control Finder?)"
+    [[ -n "${REQUIRE_DMG_LAYOUT:-}" ]] && { hdiutil detach "$mnt" -quiet; exit 1; }
+  fi
   if strings -a "$mnt/.DS_Store" 2>/dev/null | grep -qiE "Users|$USER|$HOME"; then
     hdiutil detach "$mnt" -quiet; echo "error: the DMG layout contains a home path – not publishing that"; exit 1
   fi

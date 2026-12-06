@@ -53,7 +53,7 @@ Ablage lives as a small icon in your menu bar (macOS) or system tray (Linux). Dr
 
 ### 🗂️ The shelf
 
-A parking spot for files. Drop them on the shelf and drag them out later into Mail, Slack, another folder, wherever. With real thumbnails; double-click opens a file.
+A parking spot for files. Drop them on the shelf and drag them out later into Mail, Slack, another folder, wherever. With real thumbnails; double-click opens a file. The shelf is kept when Ablage restarts or updates.
 
 ### 📸 Collect screenshots & screen recordings automatically
 
@@ -130,7 +130,7 @@ Runs on **Apple Silicon and Intel** (universal binary), **macOS 14 Sonoma** or l
    ./install.sh --autostart
    ```
 
-Keyboard shortcut, GNOME tray and more details are in the [Linux README](linux/README.md).
+On X11, dragging a file onto the right half of the top bar (where the tray icon is) opens Ablage, like the menu bar icon on the Mac. Keyboard shortcut, GNOME tray and more details are in the [Linux README](linux/README.md).
 
 ### 🎬 ffmpeg
 
@@ -152,6 +152,8 @@ Ablage finds ffmpeg automatically (Homebrew, MacPorts, `/usr/local` or your `PAT
 | Action | How |
 |---|---|
 | Open Ablage | Drag files onto the menu bar icon · click the icon · **⌃⌥D** |
+| Change the shortcut | **＋** → Keyboard Shortcut… → press the new keys (**⌫** turns it off) |
+| Start at login | **＋** → Open at Login *(macOS; on Linux: `./install.sh --autostart`)* |
 | Copy instead of move | Hold **⌥** while dropping on a folder |
 | Add a tile | **＋** → folder / app / script / shortcut |
 | Remove a tile | Right-click the tile |
@@ -201,6 +203,8 @@ bin/ablage
 python3 -m unittest discover -s tests   # tests for the file actions
 ```
 
+**Releases:** GitHub Actions tests and builds every push. Pushing a tag like `v1.4.0` (matching the versions in `macos/build.sh` and `linux/ablage/__init__.py`) builds all downloads, checks them for private data (`scripts/check-release.sh`) and creates a draft release to publish.
+
 ### Project structure
 
 ```
@@ -208,12 +212,15 @@ python3 -m unittest discover -s tests   # tests for the file actions
 │   ├── Sources/main.swift      # app, menu bar, panel, shelf, screenshots, hotkey
 │   ├── Sources/Convert.swift   # Compress PDF & Convert (incl. ffmpeg)
 │   ├── Sources/Updater.swift   # update check & self-update
+│   ├── Sources/Settings.swift  # keyboard shortcut, open at login
 │   ├── assets/                 # app icon (Icon Composer), DMG background
 │   └── build.sh
 ├── linux/
 │   ├── ablage/core.py          # file actions (no GUI, tested)
 │   ├── ablage/app.py           # GTK UI & tray
 │   └── install.sh
+├── scripts/                    # Linux packaging, release privacy check
+├── .github/workflows/          # CI and tagged releases
 └── assets/                     # logo & screenshots
 ```
 

@@ -36,8 +36,8 @@ final class Updater: ObservableObject {
     var onMessage: (String) -> Void = { _ in }
     /// Called when the banner appears or disappears, so the panel can resize.
     var onChange: () -> Void = {}
-    /// Automatic installs only happen while this says it's safe (panel closed, shelf empty),
-    /// because restarting empties the shelf. Otherwise the banner waits for a click.
+    /// Automatic installs only happen while this says it's safe (panel closed),
+    /// so Ablage never restarts while you use it. Otherwise the banner waits for a click.
     var canAutoInstall: () -> Bool = { true }
 
     let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"

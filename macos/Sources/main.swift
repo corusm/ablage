@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import ImageIO
 import Carbon
 import QuickLookThumbnailing
+import Combine
 
 // MARK: - Model
 
@@ -23,13 +24,21 @@ struct Target: Codable, Identifiable, Hashable {
 
 final class AppModel: ObservableObject {
     @Published var targets: [Target] = [] { didSet { save() } }
-    @Published var shelf: [URL] = []
+    /// Parked files. Saved, so the shelf survives restarts and updates.
+    @Published var shelf: [URL] = (UserDefaults.standard.stringArray(forKey: "shelf") ?? [])
+        .filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) } {
+        didSet { UserDefaults.standard.set(shelf.map(\.path), forKey: "shelf") }
+    }
     @Published var status: String = "Drop files onto a tile"
     var closePanel: () -> Void = {}
     var hidePanelForModal: () -> Void = {}
     var onNewScreenshot: (URL) -> Void = { _ in }
     @Published var availableShortcuts: [String] = []
     let updater = Updater()
+    /// Global shortcut that opens Ablage; nil = turned off.
+    @Published var shortcut: Shortcut? = Shortcut.load() { didSet { Shortcut.save(shortcut) } }
+    /// While true, the next key press in the panel becomes the new shortcut.
+    @Published var recordingShortcut = false
     @Published var screenshotsToShelf: Bool = UserDefaults.standard.bool(forKey: "screenshotsToShelf") {
         didSet { UserDefaults.standard.set(screenshotsToShelf, forKey: "screenshotsToShelf"); updateScreenshotWatch() }
     }
@@ -623,6 +632,11 @@ struct PanelView: View {
                     Divider()
                     Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
                     Divider()
+                    Toggle("Open at Login", isOn: Binding(
+                        get: { LoginItem.isEnabled },
+                        set: { model.status = LoginItem.set($0); model.objectWillChange.send() }))
+                    Button("Keyboard Shortcut: \(model.shortcut?.display ?? "Off")…") { model.recordingShortcut = true }
+                    Divider()
                     Text("Ablage \(model.updater.current)")
                     Button("Check for Updates…") { model.updater.check(manual: true) }
                     Toggle("Install Updates Automatically", isOn: Binding(
@@ -636,6 +650,25 @@ struct PanelView: View {
             }
 
             UpdateBanner(updater: model.updater)
+
+            if model.recordingShortcut {
+                HStack(spacing: 10) {
+                    Image(systemName: "keyboard").font(.system(size: 20)).foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Press the new shortcut").font(.subheadline.weight(.semibold))
+                        Text("Use ⌘, ⌃ or ⌥ with a key · esc cancels · ⌫ turns it off")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Cancel") { model.recordingShortcut = false }
+                }
+                .padding(10)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    shape.fill(Color.accentColor.opacity(0.14))
+                        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1))
+                }
+            }
 
             Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 
@@ -679,10 +712,10 @@ struct PanelView: View {
             HStack {
                 Text("Ablage \(model.updater.current)")
                 Spacer()
-                Text("⌃⌥D opens · ⌥ copies · drag tiles to sort")
+                Text((model.shortcut.map { "\($0.display) opens · " } ?? "") + "⌥ copies · drag tiles to sort")
             }
             .font(.system(size: 10)).foregroundStyle(.tertiary)
-            .help("⌃⌥D opens Ablage · hold ⌥ when dropping on a folder to copy instead of move · drag a tile onto another to sort · right-click a tile to remove it")
+            .help("\(model.shortcut?.display ?? "The keyboard shortcut") opens Ablage · hold ⌥ when dropping on a folder to copy instead of move · drag a tile onto another to sort · right-click a tile to remove it")
         }
         .padding(14)
         .frame(width: 420)
@@ -747,22 +780,6 @@ struct ScreenshotToast: View {
     }
 }
 
-final class HotKey {
-    private var ref: EventHotKeyRef?
-    nonisolated(unsafe) static var action: (() -> Void)?
-
-    init(keyCode: UInt32, modifiers: UInt32, action: @escaping () -> Void) {
-        HotKey.action = action
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { HotKey.action?() }
-            return noErr
-        }, 1, &spec, nil, nil)
-        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x41424C47), id: 1),
-                            GetApplicationEventTarget(), 0, &ref)
-    }
-}
-
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
@@ -779,6 +796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var backdrop: NSWindow?
     var toast: FloatingPanel?
     var toastHide: DispatchWorkItem?
+    var subscriptions = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -810,7 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.updater.canAutoInstall = { [weak self] in
             guard let self else { return false }
-            return !self.panel.isVisible && self.model.shelf.isEmpty
+            return !self.panel.isVisible  // the shelf is saved, so a restart keeps it
         }
         model.updater.start()
 
@@ -844,24 +862,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.updater.check()
         }
         if let i = args.firstIndex(of: "--show") {
-            model.addToShelf(args[(i + 1)...].map { URL(fileURLWithPath: $0) })
+            model.addToShelf(args[(i + 1)...].filter { !$0.hasPrefix("--") && FileManager.default.fileExists(atPath: $0) }
+                .map { URL(fileURLWithPath: $0) })
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showPanel() }
         } else if let i = args.firstIndex(of: "--toast"), i + 1 < args.count {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showToast(URL(fileURLWithPath: args[i + 1])) }
         }
 
-        // ⌃⌥D
-        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
-            self?.togglePanel()
+        // Global shortcut (⌃⌥D unless changed in the + menu)
+        hotKey = HotKey { [weak self] in self?.togglePanel() }
+        if let s = model.shortcut, hotKey?.set(s) == false {
+            model.status = "\(s.display) is used by another app – pick another shortcut in the + menu"
         }
+        // While a new shortcut is being recorded, the old one is off so it can be pressed again.
+        model.$recordingShortcut.dropFirst().removeDuplicates().sink { [weak self] recording in
+            guard let self else { return }
+            if recording { self.hotKey?.set(nil) } else { self.hotKey?.set(self.model.shortcut) }
+            DispatchQueue.main.async { if self.panel.isVisible { self.showPanel() } }  // banner changes the height
+        }.store(in: &subscriptions)
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if e.keyCode == 53 { self?.hidePanel(); return nil }
+            guard let self else { return e }
+            if self.model.recordingShortcut { self.recordShortcut(e); return nil }
+            if e.keyCode == 53 { self.hidePanel(); return nil }
             return e
         }
     }
 
     func togglePanel() { panel.isVisible ? hidePanel() : showPanel() }
+
+    /// Turns the next key press into the new global shortcut.
+    func recordShortcut(_ e: NSEvent) {
+        let bare = e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        if e.keyCode == 53 && bare {
+            model.recordingShortcut = false
+            model.status = "Shortcut unchanged"
+        } else if (e.keyCode == 51 || e.keyCode == 117) && bare {
+            model.shortcut = nil
+            model.recordingShortcut = false
+            model.status = "Keyboard shortcut turned off"
+        } else if let s = Shortcut(event: e) {
+            if hotKey?.set(s) == true {
+                model.shortcut = s
+                model.status = "\(s.display) now opens Ablage"
+            } else {
+                model.status = "\(s.display) is already used by another app"
+            }
+            model.recordingShortcut = false  // re-registers the (possibly new) shortcut
+        } else {
+            model.status = "Use ⌘, ⌃ or ⌥ together with a key"
+        }
+    }
 
     func showPanel() {
         hideToast()
@@ -939,6 +990,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hidePanel() {
+        if model.recordingShortcut { model.recordingShortcut = false }
         panel.orderOut(nil)
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
     }
