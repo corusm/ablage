@@ -193,15 +193,23 @@ def run_in_thread(fn, done):
     threading.Thread(target=worker, daemon=True).start()
 
 
-def make_drop_target(widget: Gtk.Widget, on_files, hover_widget: Gtk.Widget | None = None):
+TILE_TARGET = "application/x-ablage-tile"
+
+
+def make_drop_target(widget: Gtk.Widget, on_files, hover_widget: Gtk.Widget | None = None,
+                     on_tile=None):
     """Make ``widget`` a drop target for files (text/uri-list).
 
     We only offer COPY and call ``drag_finish(delete=False)`` ourselves, so the
     file manager never deletes anything; Ablage does any moving itself.
+    With ``on_tile``, another tile can be dropped here too (to sort tiles).
     """
     hover_widget = hover_widget or widget
     widget.drag_dest_set(Gtk.DestDefaults.MOTION, [], Gdk.DragAction.COPY)
     widget.drag_dest_add_uri_targets()
+    if on_tile is not None:
+        widget.drag_dest_get_target_list().add(
+            Gdk.Atom.intern(TILE_TARGET, False), Gtk.TargetFlags.SAME_APP, 99)
     ctx = hover_widget.get_style_context()
 
     def on_motion(w, context, x, y, time):
@@ -220,6 +228,12 @@ def make_drop_target(widget: Gtk.Widget, on_files, hover_widget: Gtk.Widget | No
 
     def on_received(w, context, x, y, data, info, time):
         ctx.remove_class("hover")
+        if info == 99 and on_tile is not None:
+            raw = data.get_data()
+            Gtk.drag_finish(context, bool(raw), False, time)
+            if raw:
+                on_tile(bytes(raw).decode("utf-8"))
+            return
         paths = uris_to_paths(data.get_uris())
         Gtk.drag_finish(context, bool(paths), False, time)
         if paths:
@@ -263,16 +277,19 @@ def make_drag_source(widget: Gtk.Widget, path: str, pixbuf: GdkPixbuf.Pixbuf | N
 
 
 class Tile(Gtk.EventBox):
-    SIZE = (92, 100)
+    SIZE = (78, 88)
 
     def __init__(self, title: str, pixbuf=None, icon_name=None, badge: str | None = None,
-                 on_drop=None, on_remove=None, tooltip: str | None = None):
+                 on_drop=None, on_remove=None, tooltip: str | None = None,
+                 tile_id: str | None = None, on_reorder=None):
         super().__init__()
+        self.tile_id = tile_id
         self.set_visible_window(False)
         self.set_size_request(*self.SIZE)
         self.set_tooltip_text(tooltip or title)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.get_style_context().add_class("ablage-tile")
+        self.box = box
         # Action tiles get a flat colour badge; folders/apps keep their real icon,
         # centred in the same box so all tiles line up.
         img = badge_image(badge) if badge else None
@@ -287,13 +304,39 @@ class Tile(Gtk.EventBox):
         label.set_lines(2)
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_justify(Gtk.Justification.CENTER)
-        label.set_max_width_chars(11)
+        label.set_max_width_chars(9)
         box.pack_start(label, False, False, 0)
         self.add(box)
+        reorder = None
+        if tile_id and on_reorder:
+            reorder = lambda other: on_reorder(other, tile_id)  # noqa: E731 – other dropped onto us
+            self._make_draggable()
         if on_drop:
-            make_drop_target(self, on_drop, hover_widget=box)
+            make_drop_target(self, on_drop, hover_widget=box, on_tile=reorder)
         if on_remove:
             self.connect("button-press-event", self._on_button, on_remove)
+
+    def _make_draggable(self):
+        """Tiles can be dragged onto each other to change their order."""
+        self.drag_source_set(Gdk.ModifierType.BUTTON1_MASK,
+                             [Gtk.TargetEntry.new(TILE_TARGET, Gtk.TargetFlags.SAME_APP, 99)],
+                             Gdk.DragAction.COPY)
+
+        def on_begin(w, context):
+            # Drag image: a picture of the tile itself.
+            alloc = self.box.get_allocation()
+            if HAVE_CAIRO and alloc.width > 0:
+                import cairo
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, alloc.width, alloc.height)
+                self.box.draw(cairo.Context(surf))
+                surf.set_device_offset(-alloc.width / 2, -alloc.height / 2)
+                Gtk.drag_set_icon_surface(context, surf)
+
+        def on_get(w, context, data, info, time):
+            data.set(Gdk.Atom.intern(TILE_TARGET, False), 8, self.tile_id.encode("utf-8"))
+
+        self.connect("drag-begin", on_begin)
+        self.connect("drag-data-get", on_get)
 
     def _on_button(self, w, event, on_remove):
         if event.button == 3:
@@ -537,13 +580,15 @@ class AblageApp(Gtk.Application):
     # -- Updates ------------------------------------------------------------
 
     def make_update_items(self) -> list[Gtk.MenuItem]:
+        ver = Gtk.MenuItem(label=f"Ablage {__version__}")
+        ver.set_sensitive(False)
         check = Gtk.MenuItem(label="Check for Updates …")
         check.connect("activate", lambda *_: self.check_updates(manual=True))
         auto = Gtk.CheckMenuItem(label="Install Updates Automatically")
         auto.set_active(self.cfg.auto_update)
         auto.connect("toggled", self.on_auto_update_toggled)
         self.auto_update_items.append(auto)
-        return [check, auto]
+        return [ver, check, auto]
 
     def on_auto_update_toggled(self, item):
         val = item.get_active()
@@ -739,8 +784,8 @@ class AblageApp(Gtk.Application):
         hb.pack_start(add_btn)
         win.set_titlebar(hb)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        outer.set_border_width(16)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_border_width(14)
 
         outer.pack_start(self.build_update_banner(), False, False, 0)
 
@@ -752,10 +797,10 @@ class AblageApp(Gtk.Application):
 
         self.grid = Gtk.FlowBox()
         self.grid.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.grid.set_min_children_per_line(4)
-        self.grid.set_max_children_per_line(4)
-        self.grid.set_row_spacing(10)
-        self.grid.set_column_spacing(10)
+        self.grid.set_min_children_per_line(5)
+        self.grid.set_max_children_per_line(5)
+        self.grid.set_row_spacing(8)
+        self.grid.set_column_spacing(8)
         self.grid.set_homogeneous(True)
         self.grid.set_activate_on_single_click(False)
         outer.pack_start(self.grid, False, False, 0)
@@ -776,7 +821,7 @@ class AblageApp(Gtk.Application):
         self.shelf_box_outer.get_style_context().add_class("ablage-shelf")
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
-        scroller.set_size_request(400, 84)
+        scroller.set_size_request(380, 72)
         self.shelf_box = Gtk.Box(spacing=6)
         scroller.add(self.shelf_box)
         self.shelf_box_outer.pack_start(scroller, True, True, 0)
@@ -785,15 +830,18 @@ class AblageApp(Gtk.Application):
                          hover_widget=self.shelf_box_outer)
         outer.pack_start(shelf_frame, False, False, 0)
 
-        hint = Gtk.Label(
-            label="Bind ablage --toggle to a shortcut (e.g. Ctrl+Alt+D) · Hold Ctrl/Alt when "
-                  "dropping on a folder to copy instead of move · Right-click a tile to remove it",
-            xalign=0)
-        hint.set_line_wrap(True)
-        hint.set_max_width_chars(60)
-        hint.get_style_context().add_class("ablage-hint")
-        hint.get_style_context().add_class("dim-label")
-        outer.pack_start(hint, False, False, 0)
+        foot = Gtk.Box(spacing=6)
+        version = Gtk.Label(label=f"Ablage {__version__}", xalign=0)
+        hint = Gtk.Label(label="Ctrl/Alt copies · drag tiles to sort", xalign=1)
+        for lab in (version, hint):
+            lab.get_style_context().add_class("ablage-hint")
+            lab.get_style_context().add_class("dim-label")
+        hint.set_tooltip_text(
+            "Bind ablage --toggle to a shortcut (e.g. Ctrl+Alt+D) · Hold Ctrl/Alt when dropping on a "
+            "folder to copy instead of move · Drag a tile onto another to sort · Right-click a tile to remove it")
+        foot.pack_start(version, False, False, 0)
+        foot.pack_end(hint, False, False, 0)
+        outer.pack_start(foot, False, False, 0)
 
         win.add(outer)
         self.window = win
@@ -879,22 +927,25 @@ class AblageApp(Gtk.Application):
             return
         for c in self.grid.get_children():
             self.grid.remove(c)
-        tiles = []
+        mv = self.move_tile
+        tiles: dict[str, Tile] = {}
         if self.kdeconnect:
-            tiles.append(Tile("Send to", badge="send", icon_name=("kdeconnect", "smartphone", "phone", "send-to"),
-                              on_drop=lambda p, _c: self.send_kdeconnect(p), tooltip="Send to (KDE Connect)"))
+            tiles["send"] = Tile("Send to", badge="send", icon_name=("kdeconnect", "smartphone", "phone", "send-to"),
+                                 on_drop=lambda p, _c: self.send_kdeconnect(p), tooltip="Send to (KDE Connect)",
+                                 tile_id="send", on_reorder=mv)
         self.convert_tile = Tile("Convert", badge="convert", icon_name=("view-refresh", "media-playlist-repeat", "system-run"),
                                  on_drop=lambda p, _c: self.show_convert_menu(p),
-                                 tooltip="Convert images, video and audio")
-        tiles += [
-            Tile("Create Zip", badge="zip", icon_name=("package-x-generic", "application-zip", "archive-manager"),
-                 on_drop=lambda p, _c: self.zip(p)),
-            Tile("Shrink Images", badge="resize", icon_name=("image-x-generic", "image"), on_drop=lambda p, _c: self.shrink(p)),
-            self.convert_tile,
-            Tile("Copy Path", badge="link", icon_name=("edit-copy", "insert-link"), on_drop=lambda p, _c: self.copy_paths(p)),
-        ]
+                                 tooltip="Convert images, video and audio", tile_id="convert", on_reorder=mv)
+        tiles["zip"] = Tile("Create Zip", badge="zip", icon_name=("package-x-generic", "application-zip", "archive-manager"),
+                            on_drop=lambda p, _c: self.zip(p), tile_id="zip", on_reorder=mv)
+        tiles["resize"] = Tile("Shrink Images", badge="resize", icon_name=("image-x-generic", "image"),
+                               on_drop=lambda p, _c: self.shrink(p), tile_id="resize", on_reorder=mv)
+        tiles["convert"] = self.convert_tile
+        tiles["copypath"] = Tile("Copy Path", badge="link", icon_name=("edit-copy", "insert-link"),
+                                 on_drop=lambda p, _c: self.copy_paths(p), tile_id="copypath", on_reorder=mv)
         for t in self.cfg.targets:
-            tiles.append(self.tile_for_target(t))
+            tiles[t.id] = self.tile_for_target(t)
+        tiles = [tiles[i] for i in core.ordered_tile_ids(list(tiles), self.cfg.tile_order)]
         for tile in tiles:
             child = Gtk.FlowBoxChild()
             child.set_can_focus(False)
@@ -902,9 +953,18 @@ class AblageApp(Gtk.Application):
             self.grid.add(child)
         self.grid.show_all()
 
+    def move_tile(self, tile_id: str, onto: str):
+        ids = [c.get_child().tile_id for c in self.grid.get_children()]
+        new = core.move_tile(ids, tile_id, onto)
+        if new != ids:
+            self.cfg.tile_order = new
+            self.save()
+            GLib.idle_add(lambda: (self.rebuild_tiles(), False)[1])  # not inside the drop handler
+
     def tile_for_target(self, t: core.Target) -> Tile:
         remove = lambda: self.remove_target(t.id)  # noqa: E731
         drop = lambda paths, copy: self.drop_on(t, paths, copy)  # noqa: E731
+        kw = dict(tile_id=t.id, on_reorder=self.move_tile)
         if t.kind == "app":
             info = app_info_for(t)
             name = info.get_display_name() if info else t.name
@@ -914,12 +974,12 @@ class AblageApp(Gtk.Application):
                 info.get_icon(), style.BADGE_SIZE, Gtk.IconLookupFlags.FORCE_SIZE)
                 pb = ii.load_icon() if ii else None
             return Tile(name, pixbuf=pb, icon_name=("application-x-executable",), on_drop=drop, on_remove=remove,
-                        tooltip=name)
+                        tooltip=name, **kw)
         if t.kind == "script":
             return Tile(t.name, badge="script", icon_name=("text-x-script", "utilities-terminal"),
-                        on_drop=drop, on_remove=remove, tooltip=t.path)
+                        on_drop=drop, on_remove=remove, tooltip=t.path, **kw)
         return Tile(t.name, pixbuf=icon_for_path(t.path, style.BADGE_SIZE), on_drop=drop, on_remove=remove,
-                    tooltip=t.path)
+                    tooltip=t.path, **kw)
 
     def remove_target(self, tid: str):
         self.cfg.targets = [t for t in self.cfg.targets if t.id != tid]

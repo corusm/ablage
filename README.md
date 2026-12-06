@@ -155,6 +155,8 @@ Ablage finds ffmpeg automatically (Homebrew, MacPorts, `/usr/local` or your `PAT
 | Copy instead of move | Hold **⌥** while dropping on a folder |
 | Add a tile | **＋** → folder / app / script / shortcut |
 | Remove a tile | Right-click the tile |
+| Reorder tiles | Drag a tile onto another one: it takes that spot |
+| See your version | Bottom left of the panel, or the **＋** menu |
 | Close | **Esc** or click anywhere else |
 
 ---

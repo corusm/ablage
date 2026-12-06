@@ -49,6 +49,7 @@ class Config:
     screenshots_to_shelf: bool = False
     screenshot_dir: Optional[str] = None  # None = detect automatically
     auto_update: bool = False  # install new releases without asking
+    tile_order: list[str] = field(default_factory=list)  # tile ids, see ordered_tile_ids
 
 
 def config_path() -> Path:
@@ -86,6 +87,7 @@ def load_config(path: Path, default_dirs: Iterable[str] = ()) -> Config:
         screenshots_to_shelf=bool(raw.get("screenshots_to_shelf", False)),
         screenshot_dir=raw.get("screenshot_dir") or None,
         auto_update=bool(raw.get("auto_update", False)),
+        tile_order=[str(x) for x in raw.get("tile_order", []) if isinstance(x, str)],
     )
 
 
@@ -97,6 +99,7 @@ def save_config(cfg: Config, path: Path) -> None:
         "screenshots_to_shelf": cfg.screenshots_to_shelf,
         "screenshot_dir": cfg.screenshot_dir,
         "auto_update": cfg.auto_update,
+        "tile_order": cfg.tile_order,
     }
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -106,6 +109,21 @@ def save_config(cfg: Config, path: Path) -> None:
 # ---------------------------------------------------------------------------
 # File actions
 # ---------------------------------------------------------------------------
+
+
+def ordered_tile_ids(all_ids: list[str], order: list[str]) -> list[str]:
+    """Tiles in the saved order; tiles that aren't in it yet go at the end."""
+    known = [i for i in order if i in all_ids]
+    return known + [i for i in all_ids if i not in known]
+
+
+def move_tile(ids: list[str], tile: str, onto: str) -> list[str]:
+    """Move ``tile`` to where ``onto`` is (dragging a tile onto another takes its place)."""
+    if tile == onto or tile not in ids or onto not in ids:
+        return list(ids)
+    out = [i for i in ids if i != tile]
+    out.insert(ids.index(onto), tile)
+    return out
 
 
 def unique_path(p: str | Path) -> Path:

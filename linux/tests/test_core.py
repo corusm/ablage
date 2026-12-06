@@ -578,3 +578,19 @@ class UpdateTests(TmpCase):
         cfg = core.Config(auto_update=True)
         core.save_config(cfg, self.tmp / "c.json")
         self.assertTrue(core.load_config(self.tmp / "c.json").auto_update)
+
+
+class TileOrderTests(TmpCase):
+    def test_saved_order_first_new_tiles_last(self):
+        self.assertEqual(core.ordered_tile_ids(["a", "b", "c", "d"], ["c", "gone", "a"]), ["c", "a", "b", "d"])
+
+    def test_move_forward_and_back(self):
+        ids = ["a", "b", "c", "d"]
+        self.assertEqual(core.move_tile(ids, "a", "c"), ["b", "c", "a", "d"])
+        self.assertEqual(core.move_tile(ids, "d", "b"), ["a", "d", "b", "c"])
+        self.assertEqual(core.move_tile(ids, "a", "a"), ids)
+        self.assertEqual(core.move_tile(ids, "x", "a"), ids)
+
+    def test_config_keeps_order(self):
+        core.save_config(core.Config(tile_order=["zip", "convert"]), self.tmp / "c.json")
+        self.assertEqual(core.load_config(self.tmp / "c.json").tile_order, ["zip", "convert"])

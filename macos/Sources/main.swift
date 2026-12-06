@@ -158,6 +158,29 @@ final class AppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(targets) { UserDefaults.standard.set(data, forKey: "targets") }
     }
 
+    // MARK: Tile order
+
+    static let builtinTiles = ["airdrop", "zip", "resize", "copypath", "pdf", "convert"]
+    @Published var tileOrder: [String] = UserDefaults.standard.stringArray(forKey: "tileOrder") ?? [] {
+        didSet { UserDefaults.standard.set(tileOrder, forKey: "tileOrder") }
+    }
+
+    /// Every tile id in display order: the saved order first, anything new at the end.
+    var orderedTileIDs: [String] {
+        let all = Self.builtinTiles + targets.map { $0.id.uuidString }
+        let known = tileOrder.filter(all.contains)
+        return known + all.filter { !known.contains($0) }
+    }
+
+    /// Moves a tile to where another one is (dragging a tile onto another takes its place).
+    func moveTile(_ id: String, to other: String) {
+        var ids = orderedTileIDs
+        guard id != other, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: other) else { return }
+        ids.remove(at: from)
+        ids.insert(id, at: to)
+        tileOrder = ids
+    }
+
     func report(_ msg: String, close: Bool = true) {
         DispatchQueue.main.async {
             self.status = msg
@@ -322,11 +345,32 @@ func uniqueURL(_ u: URL) -> URL {
 // Everything inside is content: plain system fills, SF Symbols in system colors, no custom gloss.
 
 /// Background for floating surfaces (panel, preview popup).
+///
+/// The surface draws its own soft shadow in a transparent margin around it: the window
+/// shadow is computed from whatever was drawn first and sometimes came out as a
+/// rectangle behind the rounded corners.
 struct FloatingSurface: ViewModifier {
+    static let margin: CGFloat = 24
     var radius: CGFloat = 20
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        surface(content, shape)
+            .background(
+                // Shadow only outside the shape, so it doesn't tint the translucent glass.
+                shape.fill(Color.black)
+                    .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+                    .mask(
+                        Rectangle().padding(-Self.margin)
+                            .overlay(shape.blendMode(.destinationOut))
+                            .compositingGroup()
+                    )
+            )
+            .padding(Self.margin)
+    }
+
+    @ViewBuilder
+    private func surface(_ content: Content, _ shape: RoundedRectangle) -> some View {
         if #available(macOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
         } else {
@@ -370,8 +414,12 @@ struct DropZonesKey: PreferenceKey {
 
 @MainActor final class DropRouter: ObservableObject {
     @Published var hovered: String?
+    /// The tile a dragged tile would take the place of.
+    @Published var reorderTarget: String?
     var zones: [DropZone] = []
-    func zone(at p: CGPoint) -> DropZone? { zones.first { $0.frame.contains(p) } }
+    func zone(at p: CGPoint, except id: String? = nil) -> DropZone? {
+        zones.first { $0.id != id && $0.frame.contains(p) }
+    }
 }
 
 extension View {
@@ -423,39 +471,64 @@ final class PanelHostingView: NSHostingView<AnyView> {
 }
 
 struct Tile: View {
+    let id: String
     let title: String
     var image: NSImage? = nil
     var symbol: String? = nil
     var tint: NSColor = .controlAccentColor
     let onDrop: (_ urls: [URL], _ option: Bool) -> Void
     var onRemove: (() -> Void)? = nil
+    /// Called with the id of the tile this one was dragged onto.
+    var onReorder: (String) -> Void = { _ in }
     @EnvironmentObject var router: DropRouter
-    private var hover: Bool { router.hovered == "tile:" + title }
+    @State private var drag: CGSize = .zero
+    @State private var dragging = false
+    private var zoneID: String { "tile:" + id }
+    private var hover: Bool { router.hovered == zoneID || router.reorderTarget == zoneID }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Group {
                 if let image {
                     Image(nsImage: image).resizable().interpolation(.high)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 32, height: 32)
                 } else if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 26, weight: .regular))
+                        .font(.system(size: 20, weight: .regular))
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(Color(nsColor: tint))
                 }
             }
-            .frame(width: 48, height: 48)
-            Text(title).font(.system(size: 11, weight: .medium)).lineLimit(2)
+            .frame(width: 34, height: 34)
+            Text(title).font(.system(size: 10, weight: .medium)).lineLimit(2)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity)
         }
-        .padding(8)
-        .frame(width: 92, height: 100)
+        .padding(6)
+        .frame(width: 72, height: 82)
         .modifier(TileBackground(highlighted: hover))
         .animation(.easeOut(duration: 0.15), value: hover)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
-        .dropZone("tile:" + title, action: onDrop)
+        .dropZone(zoneID, action: onDrop)
+        .scaleEffect(dragging ? 1.06 : 1)
+        .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 8, y: 3)
+        .offset(drag)
+        .zIndex(dragging ? 1 : 0)
+        .gesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .named("panel"))
+                .onChanged { v in
+                    dragging = true
+                    drag = v.translation
+                    let target = router.zone(at: v.location, except: zoneID)?.id
+                    let t = target?.hasPrefix("tile:") == true ? target : nil
+                    if router.reorderTarget != t { router.reorderTarget = t }
+                }
+                .onEnded { _ in
+                    if let t = router.reorderTarget { onReorder(String(t.dropFirst(5))) }
+                    router.reorderTarget = nil
+                    withAnimation(.spring(duration: 0.3)) { drag = .zero; dragging = false }
+                }
+        )
         .contextMenu { if let onRemove { Button("Remove", role: .destructive, action: onRemove) } }
         .help(title)
     }
@@ -501,7 +574,35 @@ struct PanelView: View {
     @ObservedObject var model: AppModel
     @EnvironmentObject var router: DropRouter
     private var shelfHover: Bool { router.hovered == "shelf" }
-    let columns = Array(repeating: GridItem(.fixed(92), spacing: 10), count: 4)
+    let columns = Array(repeating: GridItem(.fixed(72), spacing: 8), count: 5)
+
+    @ViewBuilder
+    func tile(_ id: String) -> some View {
+        let move: (String) -> Void = { model.moveTile(id, to: $0) }
+        switch id {
+        case "airdrop": Tile(id: id, title: "AirDrop", symbol: "dot.radiowaves.left.and.right", tint: .systemBlue,
+                             onDrop: { u, _ in model.airdrop(u) }, onReorder: move)
+        case "zip": Tile(id: id, title: "Create Zip", symbol: "doc.zipper", tint: .systemOrange,
+                         onDrop: { u, _ in model.zip(u) }, onReorder: move)
+        case "resize": Tile(id: id, title: "Resize Images", symbol: "photo.badge.arrow.down", tint: .systemPink,
+                            onDrop: { u, _ in model.shrinkImages(u) }, onReorder: move)
+        case "copypath": Tile(id: id, title: "Copy Path", symbol: "link", tint: .systemGray,
+                              onDrop: { u, _ in model.copyPaths(u) }, onReorder: move)
+        case "pdf": Tile(id: id, title: "Compress PDF", symbol: "arrow.down.doc.fill", tint: .systemRed,
+                         onDrop: { u, _ in model.compressPDFs(u) }, onReorder: move)
+        case "convert": Tile(id: id, title: "Convert", symbol: "arrow.triangle.2.circlepath", tint: .systemGreen,
+                             onDrop: { u, _ in model.showConvertMenu(u) }, onReorder: move)
+        default:
+            if let t = model.targets.first(where: { $0.id.uuidString == id }) {
+                Tile(id: id, title: t.name,
+                     image: t.kind == .shortcut ? nil : NSWorkspace.shared.icon(forFile: t.path),
+                     symbol: "square.stack.3d.up.fill", tint: .systemPurple,
+                     onDrop: { u, option in model.drop(u, on: t, copy: option) },
+                     onRemove: { model.targets.removeAll { $0.id == t.id } },
+                     onReorder: move)
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -522,6 +623,7 @@ struct PanelView: View {
                     Divider()
                     Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
                     Divider()
+                    Text("Ablage \(model.updater.current)")
                     Button("Check for Updates…") { model.updater.check(manual: true) }
                     Toggle("Install Updates Automatically", isOn: Binding(
                         get: { model.updater.autoInstall },
@@ -537,21 +639,12 @@ struct PanelView: View {
 
             Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
 
-            LazyVGrid(columns: columns, spacing: 10) {
-                Tile(title: "AirDrop", symbol: "dot.radiowaves.left.and.right", tint: .systemBlue) { u, _ in model.airdrop(u) }
-                Tile(title: "Create Zip", symbol: "doc.zipper", tint: .systemOrange) { u, _ in model.zip(u) }
-                Tile(title: "Resize Images", symbol: "photo.badge.arrow.down", tint: .systemPink) { u, _ in model.shrinkImages(u) }
-                Tile(title: "Copy Path", symbol: "link", tint: .systemGray) { u, _ in model.copyPaths(u) }
-                Tile(title: "Compress PDF", symbol: "arrow.down.doc.fill", tint: .systemRed) { u, _ in model.compressPDFs(u) }
-                Tile(title: "Convert", symbol: "arrow.triangle.2.circlepath", tint: .systemGreen) { u, _ in model.showConvertMenu(u) }
-                ForEach(model.targets) { t in
-                    Tile(title: t.name,
-                         image: t.kind == .shortcut ? nil : NSWorkspace.shared.icon(forFile: t.path),
-                         symbol: "square.stack.3d.up.fill", tint: .systemPurple,
-                         onDrop: { u, option in model.drop(u, on: t, copy: option) },
-                         onRemove: { model.targets.removeAll { $0.id == t.id } })
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(model.orderedTileIDs, id: \.self) { id in
+                    tile(id)
                 }
             }
+            .animation(.spring(duration: 0.3), value: model.orderedTileIDs)
 
             Divider()
 
@@ -570,7 +663,7 @@ struct PanelView: View {
                     }
                     ForEach(model.shelf, id: \.self) { ShelfItem(url: $0) }
                 }
-                .frame(minWidth: 400, minHeight: 72)
+                .frame(minWidth: 388, minHeight: 62)
             }
             .padding(.vertical, 4)
             .background {
@@ -583,11 +676,16 @@ struct PanelView: View {
             }
             .dropZone("shelf") { u, _ in model.addToShelf(u) }
 
-            Text("⌃⌥D opens Ablage · hold ⌥ when dropping on a folder to copy instead of move · right-click a tile to remove it")
-                .font(.system(size: 10)).foregroundStyle(.tertiary)
+            HStack {
+                Text("Ablage \(model.updater.current)")
+                Spacer()
+                Text("⌃⌥D opens · ⌥ copies · drag tiles to sort")
+            }
+            .font(.system(size: 10)).foregroundStyle(.tertiary)
+            .help("⌃⌥D opens Ablage · hold ⌥ when dropping on a folder to copy instead of move · drag a tile onto another to sort · right-click a tile to remove it")
         }
-        .padding(16)
-        .frame(width: 432)
+        .padding(14)
+        .frame(width: 420)
         .modifier(FloatingSurface())
         .coordinateSpace(name: "panel")
         .onPreferenceChange(DropZonesKey.self) { zones in MainActor.assumeIsolated { router.zones = zones } }
@@ -697,7 +795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false  // FloatingSurface draws the shadow
         panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = hosting
@@ -770,9 +868,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let bw = statusItem.button?.window else { return }
         let size = hosting.fittingSize
         let screen = bw.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        let m = FloatingSurface.margin  // transparent shadow margin around the surface
         var x = bw.frame.midX - size.width / 2
-        x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
-        panel.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6, width: size.width, height: size.height),
+        x = min(max(x, screen.minX + 8 - m), screen.maxX - size.width - 8 + m)
+        panel.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6 + m, width: size.width, height: size.height),
                        display: true)
         if !panel.isVisible {
             panel.alphaValue = 0
@@ -796,15 +895,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let p = toast ?? {
             let p = FloatingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
-            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+            p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
             p.level = .popUpMenu; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             return p
         }()
         toast = p
         p.contentView = host
         let screen = bw.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
-        let x = min(max(bw.frame.midX - size.width / 2, screen.minX + 8), screen.maxX - size.width - 8)
-        p.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6, width: size.width, height: size.height), display: true)
+        let m = FloatingSurface.margin
+        let x = min(max(bw.frame.midX - size.width / 2, screen.minX + 8 - m), screen.maxX - size.width - 8 + m)
+        p.setFrame(NSRect(x: x, y: bw.frame.minY - size.height - 6 + m, width: size.width, height: size.height), display: true)
         p.alphaValue = 0
         p.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { $0.duration = 0.2; p.animator().alphaValue = 1 }
