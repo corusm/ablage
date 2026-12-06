@@ -30,6 +30,8 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(shelf.map(\.path), forKey: "shelf") }
     }
     @Published var status: String = "Drop files onto a tile"
+    /// Cloud upload accounts (Nextcloud/ownCloud, pCloud); their secrets live in the Keychain.
+    @Published var cloudAccounts: [CloudAccount] = AppModel.loadCloudAccounts() { didSet { saveCloudAccounts() } }
     var closePanel: () -> Void = {}
     var hidePanelForModal: () -> Void = {}
     var onNewScreenshot: (URL) -> Void = { _ in }
@@ -182,9 +184,46 @@ final class AppModel: ObservableObject {
     }
     var openWorkshop: ([URL]) -> Void = { _ in }
 
+    /// Videos → MP4: new WebM/MKV/AVI … in the watched folder become MP4 automatically.
+    @Published var autoMP4 = UserDefaults.standard.bool(forKey: "addon.autoMP4") {
+        didSet { UserDefaults.standard.set(autoMP4, forKey: "addon.autoMP4"); updateVideoWatch() }
+    }
+    @Published var autoMP4Trash = UserDefaults.standard.bool(forKey: "addon.autoMP4Trash") {
+        didSet { UserDefaults.standard.set(autoMP4Trash, forKey: "addon.autoMP4Trash"); videoWatcher.trashOriginals = autoMP4Trash }
+    }
+    @Published var autoMP4Folder: URL = UserDefaults.standard.url(forKey: "addon.autoMP4Folder")
+        ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] {
+        didSet { UserDefaults.standard.set(autoMP4Folder, forKey: "addon.autoMP4Folder"); updateVideoWatch() }
+    }
+    let videoWatcher = VideoWatcher()
+
+    func updateVideoWatch() {
+        videoWatcher.trashOriginals = autoMP4Trash
+        guard autoMP4 else { videoWatcher.stop(); return }
+        guard ffmpegPath() != nil else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("brew install ffmpeg", forType: .string)
+            status = "Videos → MP4 needs ffmpeg: “brew install ffmpeg” is on the clipboard – run it in Terminal"
+            return
+        }
+        videoWatcher.start(autoMP4Folder)
+    }
+
+    func chooseAutoMP4Folder() {
+        hidePanelForModal()
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = autoMP4Folder
+        panel.prompt = "Watch This Folder"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let u = panel.url { autoMP4Folder = u }
+    }
+
     /// Every tile id in display order: the saved order first, anything new at the end.
     var orderedTileIDs: [String] {
-        let all = Self.builtinTiles + (pdfWorkshop ? ["pdfworkshop"] : []) + targets.map { $0.id.uuidString }
+        let all = Self.builtinTiles + (pdfWorkshop ? ["pdfworkshop"] : []) + cloudAccounts.map(\.tileID)
+            + targets.map { $0.id.uuidString }
         let known = tileOrder.filter(all.contains)
         return known + all.filter { !known.contains($0) }
     }
@@ -617,7 +656,12 @@ struct PanelView: View {
                                  onDrop: { u, _ in model.openWorkshop(u) }, onReorder: move,
                                  onTap: { model.openWorkshop([]) })
         default:
-            if let t = model.targets.first(where: { $0.id.uuidString == id }) {
+            if let a = model.cloudAccounts.first(where: { $0.tileID == id }) {
+                Tile(id: id, title: a.name, symbol: "icloud.and.arrow.up.fill", tint: .systemTeal,
+                     onDrop: { u, _ in model.upload(u, to: a) },
+                     onRemove: { model.removeCloudAccount(a) },
+                     onReorder: move)
+            } else if let t = model.targets.first(where: { $0.id.uuidString == id }) {
                 Tile(id: id, title: t.name,
                      image: t.kind == .shortcut ? nil : NSWorkspace.shared.icon(forFile: t.path),
                      symbol: "square.stack.3d.up.fill", tint: .systemPurple,
@@ -648,6 +692,14 @@ struct PanelView: View {
                     Toggle("Add Screenshots & Recordings to Shelf Automatically", isOn: $model.screenshotsToShelf)
                     Menu("Add-ons") {
                         Toggle("PDF Workshop – arrange, rotate, split & merge pages", isOn: $model.pdfWorkshop)
+                        Divider()
+                        Toggle("Turn New WebM/MKV/AVI Videos into MP4", isOn: $model.autoMP4)
+                        Toggle("… and Move the Originals to the Trash", isOn: $model.autoMP4Trash)
+                            .disabled(!model.autoMP4)
+                        Button("Watched Folder: \(model.autoMP4Folder.lastPathComponent)…") { model.chooseAutoMP4Folder() }
+                            .disabled(!model.autoMP4)
+                        Divider()
+                        Button("Add Cloud for Uploads (Nextcloud, pCloud …)…") { model.addCloudAccount() }
                     }
                     Divider()
                     Toggle("Open at Login", isOn: Binding(
@@ -845,6 +897,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WorkshopController.shared.open(adding: urls)
         }
         WorkshopController.shared.onCreated = { [weak self] urls in self?.model.addToShelf(urls) }
+        model.videoWatcher.onMessage = { [weak self] msg in self?.model.status = msg }
+        model.videoWatcher.onConverted = { [weak self] _, mp4 in
+            guard let self else { return }
+            self.model.addToShelf([mp4])
+            self.model.status = "\(mp4.lastPathComponent) is ready – on the shelf"
+            self.flashIcon()
+            self.showToast(mp4)
+        }
+        model.updateVideoWatch()
         model.updater.onChange = { [weak self] in
             // The banner changes the panel's height – re-fit it if it's open.
             DispatchQueue.main.async { if self?.panel.isVisible == true { self?.showPanel() } }

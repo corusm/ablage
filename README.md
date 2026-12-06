@@ -73,11 +73,13 @@ Drop files on **Convert**, and a menu shows the formats that fit:
 |---|---|
 | Images (incl. HEIC from iPhone) | JPEG · PNG · HEIC · TIFF · WebP¹ · PDF (several images → one PDF) |
 | PDF | PNG/JPEG per page · text · **merge** several PDFs |
-| Video (MP4, MOV, MKV¹, WebM¹, AVI¹ …) | MP4 (H.264) · MP4 720p · compressed MP4 · MOV (HEVC) · WebM (VP9)¹ · MKV¹ · **GIF**¹ · audio only (MP3¹ / M4A / WAV¹) |
+| Video (MP4, MOV, MKV¹, WebM¹, AVI¹ …) | **MP4 – plays everywhere**¹ · MP4 720p · compressed MP4 · MOV (HEVC) · WebM (VP9)¹ · MKV¹ · **GIF**¹ · audio only (MP3¹ / M4A / WAV¹) |
 | Audio (MP3, M4A, WAV, FLAC¹, OGG¹, Opus¹ …) | MP3¹ · M4A · FLAC¹ · WAV · OGG¹ · Opus¹ · AIFF |
 | Documents | DOCX · RTF · TXT · HTML · ODT *(macOS)* |
 
 ¹ needs [ffmpeg](#-ffmpeg)
+
+**MP4 – plays everywhere** is the quick fix for WebM, MKV and friends: if the video and audio already are H.264/HEVC and AAC/MP3, it only repackages them (seconds, no quality loss); otherwise the Mac's hardware encoder converts it.
 
 Everything runs locally. Nothing is uploaded, and your original file is always kept.
 
@@ -92,6 +94,19 @@ Turn it on in **＋ → Add-ons**, and a **PDF Workshop** tile appears. Drop PDF
 - **Save** as a new PDF (⌘S), **export** the selection (⌘E), or drag pages straight out into Finder or Mail
 
 Your originals are never changed, and every result also lands on the shelf. A Linux version is planned.
+
+### 🎬 WebM → MP4 automatically *(add-on, macOS)*
+
+Turn on **＋ → Add-ons → Turn New WebM/MKV/AVI Videos into MP4**, and every new WebM, MKV, AVI, FLV, WMV, MPEG, OGV … that lands in Downloads (or a folder you pick) becomes an MP4 next to it, ready on the shelf. Optionally the original goes to the Trash. Needs [ffmpeg](#-ffmpeg).
+
+### ☁️ Upload & copy link *(add-on, macOS)*
+
+**＋ → Add-ons → Add Cloud for Uploads…** adds a tile for your cloud. Drop files on it: they're uploaded to an **Ablage** folder, and a share link is on your clipboard. Several files go into a dated subfolder and you get one link for all of them; folders are zipped first.
+
+- **Nextcloud / ownCloud**, which also covers most university and company "Sync & Share" services: enter the address, log in in your browser, done. Ablage gets its own app password, which you can revoke in the web settings anytime. Servers without the browser login take a user name and app password.
+- **pCloud** (EU and US): log in once; Ablage keeps only a login token, not your password.
+
+Logins are stored in your Keychain. Right-click a cloud tile → **Remove** to delete it and its login.
 
 ### ⬆️ Updates
 
@@ -226,6 +241,8 @@ python3 -m unittest discover -s tests   # tests for the file actions
 │   ├── Sources/Updater.swift   # update check & self-update
 │   ├── Sources/Settings.swift  # keyboard shortcut, open at login
 │   ├── Sources/Workshop.swift  # PDF Workshop add-on
+│   ├── Sources/Video.swift     # MP4 conversion & WebM watcher
+│   ├── Sources/Cloud.swift     # cloud upload tiles (Nextcloud, pCloud)
 │   ├── assets/                 # app icon (Icon Composer), DMG background
 │   └── build.sh
 ├── linux/
@@ -241,7 +258,7 @@ python3 -m unittest discover -s tests   # tests for the file actions
 
 ## 🔒 Privacy
 
-No tracking, no cloud, no telemetry. Every action runs locally. The only network request Ablage makes on its own is the update check: a few times a day it asks GitHub for the latest release of this repo (no identifiers beyond the version number in the user agent). Uploads only happen if you set up a script for that yourself.
+No tracking, no telemetry. Every action runs locally. The only network request Ablage makes on its own is the update check: a few times a day it asks GitHub for the latest release of this repo (no identifiers beyond the version number in the user agent). Uploads only happen when you drop files on a cloud tile you added yourself, and they go straight to that server.
 
 ---
 

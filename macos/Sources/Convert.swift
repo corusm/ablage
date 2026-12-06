@@ -219,7 +219,8 @@ extension AppModel {
             }
         case .video:
             if ff {
-                addFF(videoPresets, label: "Converting video")
+                add("MP4 – plays everywhere (fast)") { self.batch("Converting video", files) { [try convertToMP4($0)] } }
+                addFF(videoPresets.filter { $0.title != "MP4 (H.264)" }, label: "Converting video")
                 menu.addItem(.separator())
                 menu.addItem(disabledItem("Audio only"))
                 addFF(audioPresets.filter { ["mp3", "m4a", "wav"].contains($0.ext) }, label: "Extracting audio")
