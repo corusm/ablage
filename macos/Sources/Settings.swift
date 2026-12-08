@@ -115,3 +115,33 @@ enum LoginItem {
         }
     }
 }
+
+// MARK: - Main menu
+
+/// Ablage lives in the menu bar and shows no menus of its own, but text fields only
+/// get ⌘X/⌘C/⌘V/⌘A through an Edit menu – so there is always a hidden one.
+enum MainMenu {
+    static func editItem(selectAll: Bool = true) -> NSMenuItem {
+        let item = NSMenuItem(), edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        if selectAll { edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a") }
+        item.submenu = edit
+        return item
+    }
+
+    static func appItem() -> NSMenuItem {
+        let item = NSMenuItem(), app = NSMenu()
+        app.addItem(withTitle: "Quit Ablage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.submenu = app
+        return item
+    }
+
+    static func installBase() {
+        let main = NSMenu()
+        main.addItem(appItem())
+        main.addItem(editItem())
+        NSApp.mainMenu = main
+    }
+}

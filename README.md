@@ -103,7 +103,8 @@ Turn on **＋ → Add-ons → Turn New WebM/MKV/AVI Videos into MP4**, and every
 
 **＋ → Add-ons → Add Cloud for Uploads…** adds a tile for your cloud. Drop files on it: they're uploaded to an **Ablage** folder, and a share link is on your clipboard. Several files go into a dated subfolder and you get one link for all of them; folders are zipped first.
 
-- **Nextcloud / ownCloud**, which also covers most university and company "Sync & Share" services: enter the address, log in in your browser, done. Ablage gets its own app password, which you can revoke in the web settings anytime. Servers without the browser login take a user name and app password.
+- **Nextcloud / ownCloud**: enter the address, log in in your browser, done. Ablage gets its own app password, which you can revoke in the web settings anytime. Servers without the browser login take a user name and app password.
+- **WebDAV**: any server with a WebDAV login, e.g. university "Sync & Share" services that show a separate WebDAV account. Enter the WebDAV address, user name and password. If the server also speaks the Nextcloud/ownCloud sharing API you get a public link; otherwise Ablage copies the file's WebDAV address.
 - **pCloud** (EU and US): log in once; Ablage keeps only a login token, not your password.
 
 Logins are stored in your Keychain. Right-click a cloud tile → **Remove** to delete it and its login.

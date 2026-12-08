@@ -599,21 +599,19 @@ final class WorkshopController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window = nil
         model = nil
-        NSApp.mainMenu = nil
+        MainMenu.installBase()
         NSApp.setActivationPolicy(.accessory)
     }
 
     /// Minimal menu bar while the workshop is open (close, fullscreen, quit).
     private func installMenu() {
         let main = NSMenu()
-        let appItem = NSMenuItem(), app = NSMenu()
-        app.addItem(withTitle: "Quit Ablage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = app
-        main.addItem(appItem)
+        main.addItem(MainMenu.appItem())
         let fileItem = NSMenuItem(), file = NSMenu(title: "File")
         file.addItem(withTitle: "Close Workshop", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = file
         main.addItem(fileItem)
+        main.addItem(MainMenu.editItem(selectAll: false))  // ⌘A belongs to the page grid
         let viewItem = NSMenuItem(), view = NSMenu(title: "View")
         let fs = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fs.keyEquivalentModifierMask = [.command, .control]

@@ -950,6 +950,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let files = args[(i + 1)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { WorkshopController.shared.open(adding: files) }
         }
+        // `--add-cloud` opens the "Add Cloud for Uploads" dialog (for docs and testing).
+        if args.contains("--add-cloud") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.model.addCloudAccount() }
+        }
         if let i = args.firstIndex(of: "--show") {
             model.addToShelf(args[(i + 1)...].filter { !$0.hasPrefix("--") && FileManager.default.fileExists(atPath: $0) }
                 .map { URL(fileURLWithPath: $0) })
@@ -1092,6 +1096,7 @@ struct Main {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        MainMenu.installBase()
         app.run()
     }
 }

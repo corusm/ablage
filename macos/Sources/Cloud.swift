@@ -10,7 +10,7 @@ import Security
 // Passwords are never stored: Nextcloud hands out an app password through its browser
 // login, pCloud a login token. Both live in the Keychain.
 
-enum CloudKind: String, Codable { case nextcloud, pcloud }
+enum CloudKind: String, Codable { case nextcloud, webdav, pcloud }
 
 struct CloudAccount: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -80,6 +80,15 @@ func prepareUploads(_ urls: [URL]) throws -> [URL] {
     }
 }
 
+/// No cookies: every request carries its own login, and a server session can't stand in for it.
+let cloudSession: URLSession = {
+    let c = URLSessionConfiguration.ephemeral
+    c.httpCookieStorage = nil
+    c.httpShouldSetCookies = false
+    c.urlCache = nil
+    return URLSession(configuration: c)
+}()
+
 private func basicAuth(_ user: String, _ password: String) -> String {
     "Basic " + Data("\(user):\(password)".utf8).base64EncodedString()
 }
@@ -108,6 +117,17 @@ enum Nextcloud {
         return t
     }
 
+    /// A WebDAV address as typed, kept as is apart from scheme and trailing slashes.
+    static func normalizeDAV(_ s: String) -> String? {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.contains("://") { t = "https://" + t }
+        if t.hasPrefix("webdavs://") { t = "https://" + t.dropFirst("webdavs://".count) }
+        if t.hasPrefix("davs://") { t = "https://" + t.dropFirst("davs://".count) }
+        t = trimSlash(t)
+        guard let u = URL(string: t), let scheme = u.scheme, ["https", "http"].contains(scheme), u.host != nil else { return nil }
+        return t
+    }
+
     static func encodePath(_ path: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: ";?#")
@@ -120,7 +140,7 @@ enum Nextcloud {
         var req = URLRequest(url: URL(string: server + "/index.php/login/v2")!)
         req.httpMethod = "POST"
         req.setValue("Ablage", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await cloudSession.data(for: req)
         guard status(resp) == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let poll = json["poll"] as? [String: Any], let token = poll["token"] as? String,
@@ -135,7 +155,7 @@ enum Nextcloud {
             p.httpMethod = "POST"
             p.httpBody = formBody([("token", token)])
             p.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            guard let (d, r) = try? await URLSession.shared.data(for: p), status(r) == 200,
+            guard let (d, r) = try? await cloudSession.data(for: p), status(r) == 200,
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let user = j["loginName"] as? String, let pass = j["appPassword"] as? String else { continue }
             return ((j["server"] as? String).flatMap(normalize) ?? server, user, pass)
@@ -143,37 +163,65 @@ enum Nextcloud {
         throw CloudError("Login timed out")
     }
 
-    /// Checks user + (app) password with a WebDAV request.
-    static func verify(_ server: String, _ user: String, _ password: String) async throws {
-        var req = URLRequest(url: URL(string: server + "/remote.php/dav/files/" + encodePath(user) + "/")!)
+    /// The WebDAV folder files go into: Nextcloud's per-user root, or the address given for plain WebDAV.
+    static func davRoot(_ a: CloudAccount) -> String {
+        a.kind == .webdav ? trimSlash(a.server) : a.server + "/remote.php/dav/files/" + encodePath(a.user)
+    }
+
+    /// Where the sharing API would live: before "/remote.php/" for Nextcloud-style WebDAV
+    /// addresses, otherwise the server itself.
+    static func shareBase(_ a: CloudAccount) -> String? {
+        guard a.kind == .webdav else { return a.server }
+        if let r = a.server.range(of: "/remote.php/") { return String(a.server[..<r.lowerBound]) }
+        guard let u = URL(string: a.server), let scheme = u.scheme, let host = u.host else { return nil }
+        return "\(scheme)://\(host)" + (u.port.map { ":\($0)" } ?? "")
+    }
+
+    static func trimSlash(_ s: String) -> String {
+        var t = s
+        while t.hasSuffix("/") { t.removeLast() }
+        return t
+    }
+
+    /// Checks user + password with a WebDAV request on `davURL`.
+    static func verify(davURL: String, _ user: String, _ password: String) async throws {
+        guard let url = URL(string: trimSlash(davURL) + "/") else { throw CloudError("That isn't a valid address") }
+        var req = URLRequest(url: url)
         req.httpMethod = "PROPFIND"
         req.setValue("0", forHTTPHeaderField: "Depth")
         req.setValue(basicAuth(user, password), forHTTPHeaderField: "Authorization")
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await cloudSession.data(for: req)
         switch status(resp) {
         case 207: return
-        case 401: throw CloudError("Wrong user name or app password")
-        default: throw CloudError("The server answered \(status(resp)) – is this a Nextcloud/ownCloud address?")
+        case 401: throw CloudError("Wrong user name or password")
+        default: throw CloudError("The server answered \(status(resp)) – is this a WebDAV address?")
         }
     }
 
-    static func upload(_ files: [URL], to a: CloudAccount, progress: @escaping (String) -> Void) async throws -> String {
+    static func verify(_ server: String, _ user: String, _ password: String) async throws {
+        try await verify(davURL: server + "/remote.php/dav/files/" + encodePath(user), user, password)
+    }
+
+    /// Uploads and returns a link. `isPublic` is false when the server offers no share
+    /// links (plain WebDAV): then the link is the file's WebDAV address.
+    static func upload(_ files: [URL], to a: CloudAccount, progress: @escaping (String) -> Void) async throws -> (link: String, isPublic: Bool) {
         guard let pass = a.secret else { throw CloudError("Login missing – remove and add the account again") }
-        let dav = a.server + "/remote.php/dav/files/" + encodePath(a.user)
+        let dav = davRoot(a)
         let auth = basicAuth(a.user, pass)
         func request(_ path: String, _ method: String) -> URLRequest {
-            var r = URLRequest(url: URL(string: dav + "/" + encodePath(path))!)
+            var r = URLRequest(url: URL(string: dav + "/" + encodePath(path) + (path.hasSuffix("/") ? "/" : ""))!)
             r.httpMethod = method
             r.setValue(auth, forHTTPHeaderField: "Authorization")
             return r
         }
         var folder = a.folder
         if files.count > 1 { folder += "/" + uploadBatchName() }
-        // Create the folders (405 = already there).
+        // Create the folders (405 = already there). The trailing slash matters: some servers
+        // redirect "folder" to "folder/", and redirects lose the login.
         var path = ""
         for part in folder.split(separator: "/") {
             path += (path.isEmpty ? "" : "/") + part
-            let (_, r) = try await URLSession.shared.data(for: request(path, "MKCOL"))
+            let (_, r) = try await cloudSession.data(for: request(path + "/", "MKCOL"))
             guard [201, 405].contains(status(r)) else {
                 throw CloudError(status(r) == 401 ? "Login expired – remove and add the account again"
                                                   : "Couldn't create folder \(path) (\(status(r)))")
@@ -185,27 +233,39 @@ enum Nextcloud {
             // Don't overwrite: "name 2.ext" if the name is taken.
             let base = f.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping
             var name = f.lastPathComponent.precomposedStringWithCanonicalMapping, n = 2
-            while status(try await URLSession.shared.data(for: request(folder + "/" + name, "HEAD")).1) == 200 {
+            while status(try await cloudSession.data(for: request(folder + "/" + name, "HEAD")).1) == 200 {
                 name = base + " \(n)" + (f.pathExtension.isEmpty ? "" : "." + f.pathExtension)
                 n += 1
             }
             lastPath = folder + "/" + name
-            let (_, r) = try await URLSession.shared.upload(for: request(lastPath, "PUT"), fromFile: f)
+            let (_, r) = try await cloudSession.upload(for: request(lastPath, "PUT"), fromFile: f)
             guard [200, 201, 204].contains(status(r)) else { throw CloudError("Upload of \(f.lastPathComponent) failed (\(status(r)))") }
         }
+        let shared = files.count > 1 ? folder : lastPath
         progress("Creating link …")
-        var share = URLRequest(url: URL(string: a.server + "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json")!)
+        if let base = shareBase(a), let url = try? await shareLink(base: base, path: "/" + shared, auth: auth) {
+            return (url, true)
+        }
+        if a.kind == .nextcloud {
+            throw CloudError("Uploaded, but the server didn't create a link – are public links allowed?")
+        }
+        return (dav + "/" + encodePath(shared), false)
+    }
+
+    /// Public link through the Nextcloud/ownCloud sharing API (OCS).
+    static func shareLink(base: String, path: String, auth: String) async throws -> String {
+        guard let u = URL(string: base + "/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json") else { throw CloudError("bad URL") }
+        var share = URLRequest(url: u)
         share.httpMethod = "POST"
+        share.timeoutInterval = 20
         share.setValue(auth, forHTTPHeaderField: "Authorization")
         share.setValue("true", forHTTPHeaderField: "OCS-APIRequest")
         share.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        share.httpBody = formBody([("path", "/" + (files.count > 1 ? folder : lastPath)), ("shareType", "3"), ("permissions", "1")])
-        let (data, r) = try await URLSession.shared.data(for: share)
+        share.httpBody = formBody([("path", path), ("shareType", "3"), ("permissions", "1")])
+        let (data, _) = try await cloudSession.data(for: share)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let ocs = json["ocs"] as? [String: Any], let d = ocs["data"] as? [String: Any],
-              let url = d["url"] as? String else {
-            throw CloudError("Uploaded, but the server didn't create a link (\(status(r))) – are public links allowed?")
-        }
+              let url = d["url"] as? String else { throw CloudError("no link") }
         return url
     }
 }
@@ -221,7 +281,7 @@ enum PCloud {
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         req.httpBody = formBody(params)
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await cloudSession.data(for: req)
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CloudError("pCloud sent an unexpected answer")
         }
@@ -289,7 +349,7 @@ enum PCloud {
         try input.close()
         out.write(Data("\r\n--\(boundary)--\r\n".utf8))
         try out.close()
-        let (data, _) = try await URLSession.shared.upload(for: req, fromFile: body)
+        let (data, _) = try await cloudSession.upload(for: req, fromFile: body)
         guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CloudError("Upload failed") }
         if let code = j["result"] as? Int, code != 0 { throw CloudError((j["error"] as? String) ?? "pCloud error \(code)") }
         guard let meta = (j["metadata"] as? [[String: Any]])?.first, let id = meta["fileid"] as? Int else {
@@ -324,14 +384,16 @@ extension AppModel {
             do {
                 let files = try prepareUploads(urls)
                 let progress: (String) -> Void = { msg in DispatchQueue.main.async { self.status = msg } }
-                let link = a.kind == .nextcloud
-                    ? try await Nextcloud.upload(files, to: a, progress: progress)
-                    : try await PCloud.upload(files, to: a, progress: progress)
+                let (link, isPublic) = a.kind == .pcloud
+                    ? (try await PCloud.upload(files, to: a, progress: progress), true)
+                    : try await Nextcloud.upload(files, to: a, progress: progress)
                 await MainActor.run {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(link, forType: .string)
                     NSSound(named: "Glass")?.play()
-                    self.report("Link copied: \(link)", close: true)
+                    self.report(isPublic ? "Link copied: \(link)"
+                                         : "Uploaded. This server makes no share links over WebDAV – copied its address instead",
+                                close: isPublic)
                 }
             } catch {
                 await MainActor.run { self.report("Upload failed: \(error.localizedDescription)", close: false) }
@@ -347,12 +409,14 @@ extension AppModel {
         let alert = NSAlert()
         alert.messageText = "Add a cloud for uploads"
         alert.informativeText = "Files you drop on its tile are uploaded to an “Ablage” folder, and a share link is copied to the clipboard."
-        alert.addButton(withTitle: "Nextcloud / ownCloud / Sync & Share")
+        alert.addButton(withTitle: "Nextcloud / ownCloud")
+        alert.addButton(withTitle: "WebDAV")
         alert.addButton(withTitle: "pCloud")
         alert.addButton(withTitle: "Cancel")
         switch alert.runModal() {
         case .alertFirstButtonReturn: addNextcloud()
-        case .alertSecondButtonReturn: addPCloud()
+        case .alertSecondButtonReturn: addWebDAV()
+        case .alertThirdButtonReturn: addPCloud()
         default: break
         }
     }
@@ -428,6 +492,26 @@ extension AppModel {
                 await MainActor.run {
                     self.finishAdding(CloudAccount(kind: .nextcloud, server: server, user: v[0],
                                                    name: URL(string: server)?.host ?? server), secret: v[1])
+                }
+            } catch {
+                await MainActor.run { self.report("Couldn't log in: \(error.localizedDescription)", close: false) }
+            }
+        }
+    }
+
+    /// Any WebDAV server, e.g. university "Sync & Share" services with a WebDAV login.
+    private func addWebDAV() {
+        guard let v = ask("WebDAV",
+                          "The WebDAV address and login your service shows for WebDAV / external apps. The password is stored in your Keychain.",
+                          fields: [("https://… (WebDAV address)", false), ("User name", false), ("Password", true)], ok: "Add"),
+              let server = Nextcloud.normalizeDAV(v[0]), !v[1].isEmpty, !v[2].isEmpty else { return }
+        status = "Checking the login …"
+        Task {
+            do {
+                try await Nextcloud.verify(davURL: server, v[1], v[2])
+                await MainActor.run {
+                    self.finishAdding(CloudAccount(kind: .webdav, server: server, user: v[1],
+                                                   name: URL(string: server)?.host ?? "WebDAV"), secret: v[2])
                 }
             } catch {
                 await MainActor.run { self.report("Couldn't log in: \(error.localizedDescription)", close: false) }
